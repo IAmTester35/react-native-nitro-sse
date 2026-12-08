@@ -90,6 +90,13 @@ yarn ci
 ```
 *(Executes: `yarn lint` -> `yarn typecheck` -> `yarn test` -> `yarn prepare` -> `yarn test:native` -> `yarn turbo run build:android build:ios`).*
 
+### Native Lint & Dead-Code Checks
+```bash
+yarn check:native            # local: missing tools are reported as MISSING
+yarn check:native --strict   # missing tools fail the run (automatic when CI=true)
+```
+Runs Android Lint, Detekt, SwiftLint and Periphery. GitHub Actions (`.github/workflows/ci.yml`) runs the same checks per platform instead of calling the script: Detekt + Android Lint in `build-android` (Detekt CLI jar pinned by version and SHA-256), SwiftLint + Periphery in `build-ios` (Periphery reuses the unit-test index store via `--skip-build`).
+
 ### Package Release Workflow
 Uses `release-it` to automate local version bumping (SemVer), Git tag creation, and Changelog generation:
 

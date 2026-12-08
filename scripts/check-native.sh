@@ -9,6 +9,24 @@ SWIFTLINT_STATUS="SKIP"
 PERIPHERY_STATUS="SKIP"
 EXIT_CODE=0
 
+# Strict mode (CI=true or --strict): a missing tool fails the run instead of
+# silently reporting MISSING, so a run can never pass without checking.
+STRICT=0
+if [[ "${CI:-}" == "true" || "${1:-}" == "--strict" ]]; then
+  STRICT=1
+fi
+
+# Usage: mark_missing <STATUS_VAR> "<message>"
+mark_missing() {
+  echo "⚠️  $2"
+  if [[ "$STRICT" -eq 1 ]]; then
+    printf -v "$1" '%s' "MISSING (FAIL: strict mode)"
+    EXIT_CODE=1
+  else
+    printf -v "$1" '%s' "MISSING"
+  fi
+}
+
 run_step() {
   local label="$1"
   shift
@@ -30,7 +48,7 @@ if [[ -x "$ROOT_DIR/example/android/gradlew" ]]; then
     EXIT_CODE=1
   fi
 else
-  echo "⚠️  example/android/gradlew not found; skipping Android Lint."
+  mark_missing ANDROID_LINT_STATUS "example/android/gradlew not found; skipping Android Lint."
 fi
 
 # 2. Kotlin Detekt
@@ -43,8 +61,7 @@ if command -v detekt >/dev/null 2>&1; then
     EXIT_CODE=1
   fi
 else
-  echo "⚠️  detekt not installed (install: brew install detekt)."
-  DETEKT_STATUS="MISSING"
+  mark_missing DETEKT_STATUS "detekt not installed (install: brew install detekt)."
 fi
 
 # 3. SwiftLint
@@ -62,8 +79,7 @@ if command -v swiftlint >/dev/null 2>&1; then
     fi
   fi
 else
-  echo "⚠️  swiftlint not installed (install: brew install swiftlint)."
-  SWIFTLINT_STATUS="MISSING"
+  mark_missing SWIFTLINT_STATUS "swiftlint not installed (install: brew install swiftlint)."
 fi
 
 # 4. Swift Dead Code (Periphery)
@@ -80,8 +96,7 @@ if command -v periphery >/dev/null 2>&1; then
     EXIT_CODE=1
   fi
 else
-  echo "⚠️  periphery not installed (install: brew install periphery)."
-  PERIPHERY_STATUS="MISSING"
+  mark_missing PERIPHERY_STATUS "periphery not installed (install: brew install periphery)."
 fi
 
 echo ""
