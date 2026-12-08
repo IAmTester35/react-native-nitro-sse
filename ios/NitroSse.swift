@@ -500,9 +500,9 @@ extension NitroSse {
     }
 
     private static func safeNonNegativeInt(_ value: Double?, defaultValue: Int) -> Int {
-        guard let v = value, v.isFinite, v >= 0 else { return defaultValue }
-        if v >= Double(Int.max) { return Int.max }
-        return Int(v)
+        guard let number = value, number.isFinite, number >= 0 else { return defaultValue }
+        if number >= Double(Int.max) { return Int.max }
+        return Int(number)
     }
 
     private func handleInterceptorError(_ error: Error, attemptVersion: Int) {
