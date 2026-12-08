@@ -134,7 +134,7 @@ internal class RealSseEventSource(
     private fun readBoundedErrorBody(response: Response): String? {
         val source = if (shouldReadErrorBody(response)) response.body?.source() else null
         return source?.let {
-            val timeoutMs = client.connectTimeoutMillis.toLong().let { if (it > 0L) it else DEFAULT_ERROR_BODY_TIMEOUT_MS }
+            val timeoutMs = client.connectTimeoutMillis.toLong().takeIf { it > 0L } ?: DEFAULT_ERROR_BODY_TIMEOUT_MS
             it.timeout().deadline(timeoutMs, TimeUnit.MILLISECONDS)
             try {
                 try {
