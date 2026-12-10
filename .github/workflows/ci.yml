@@ -50,8 +50,8 @@ jobs:
 
       - name: Check dead code and duplication
         run: |
-          yarn check:deadcode
-          yarn check:duplication
+          yarn knip
+          yarn jscpd
 
       - name: Build package
         run: yarn prepare
@@ -181,7 +181,7 @@ jobs:
         run: |
           command -v swiftlint >/dev/null || brew install swiftlint
           swiftlint version
-          swiftlint lint --reporter github-actions-logging ios/*.swift
+          swiftlint lint --strict --reporter github-actions-logging ios/*.swift
 
       - name: Cache cocoapods
         id: cocoapods-cache
@@ -219,6 +219,8 @@ jobs:
             --schemes NitroSse-Unit-Tests \
             --retain-public \
             --report-include "ios/*.swift" \
+            --relative-results \
+            --strict \
             --skip-build \
             --index-store-path "$DERIVED_DATA/Index.noindex/DataStore" \
             --format github-actions

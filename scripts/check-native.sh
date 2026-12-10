@@ -71,7 +71,7 @@ if command -v swiftlint >/dev/null 2>&1; then
   shopt -u nullglob
   if [[ ${#SWIFT_FILES[@]} -gt 0 ]]; then
     if run_step "[3/4] SwiftLint (ios/*.swift)" \
-      swiftlint lint "${SWIFT_FILES[@]}"; then
+      swiftlint lint --strict "${SWIFT_FILES[@]}"; then
       SWIFTLINT_STATUS="PASS"
     else
       SWIFTLINT_STATUS="FAIL"
