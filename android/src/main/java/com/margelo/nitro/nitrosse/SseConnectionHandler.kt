@@ -21,6 +21,11 @@ import java.util.concurrent.TimeUnit
 const val MAX_ERROR_BODY_BYTES = 8192L
 
 /**
+ * Fallback deadline for reading an HTTP error body when the client has no connect timeout.
+ */
+private const val DEFAULT_ERROR_BODY_TIMEOUT_MS = 15_000L
+
+/**
  * Exception indicating the HTTP response did not have 'text/event-stream' Content-Type per WHATWG SSE specification.
  */
 class InvalidContentTypeException(message: String) : IOException(message)
@@ -129,7 +134,7 @@ internal class RealSseEventSource(
     private fun readBoundedErrorBody(response: Response): String? {
         val source = if (shouldReadErrorBody(response)) response.body?.source() else null
         return source?.let {
-            val timeoutMs = client.connectTimeoutMillis.toLong().let { if (it > 0L) it else 15000L }
+            val timeoutMs = client.connectTimeoutMillis.toLong().takeIf { it > 0L } ?: DEFAULT_ERROR_BODY_TIMEOUT_MS
             it.timeout().deadline(timeoutMs, TimeUnit.MILLISECONDS)
             try {
                 try {

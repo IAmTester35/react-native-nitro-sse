@@ -59,7 +59,8 @@ internal enum SseFailureClassifier {
 
     static func resolveHttpStatusCode(response: HTTPURLResponse?, nsError: NSError) -> Int? {
         // Decouple HTTP status code (meaningful only for HTTP 4xx/5xx or non-200 2xx) from transport/parser codes
-        if let resp = response, resp.statusCode >= 400 || ((200..<300).contains(resp.statusCode) && resp.statusCode != 200) {
+        if let resp = response,
+           resp.statusCode >= 400 || ((200..<300).contains(resp.statusCode) && resp.statusCode != 200) {
             return resp.statusCode
         }
         if nsError.code >= 100 && nsError.code < 600 {

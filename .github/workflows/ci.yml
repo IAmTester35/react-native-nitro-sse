@@ -50,8 +50,8 @@ jobs:
 
       - name: Check dead code and duplication
         run: |
-          yarn check:deadcode
-          yarn check:duplication
+          yarn knip
+          yarn jscpd
 
       - name: Build package
         run: yarn prepare
@@ -98,6 +98,16 @@ jobs:
           distribution: 'zulu'
           java-version: '17'
 
+      - name: Run Detekt
+        env:
+          DETEKT_VERSION: 1.23.8
+          DETEKT_SHA256: 2ce2ff952e150baf28a29cda70a363b0340b3e81a55f43e51ec5edffc3d066c1
+        run: |
+          DETEKT_JAR="$RUNNER_TEMP/detekt-cli-${DETEKT_VERSION}-all.jar"
+          curl -sSfL -o "$DETEKT_JAR" "https://github.com/detekt/detekt/releases/download/v${DETEKT_VERSION}/detekt-cli-${DETEKT_VERSION}-all.jar"
+          echo "${DETEKT_SHA256}  ${DETEKT_JAR}" | sha256sum -c -
+          java -jar "$DETEKT_JAR" --input android/src/main/java
+
       - name: Finalize Android SDK
         run: |
           /bin/bash -c "yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null"
@@ -109,6 +119,13 @@ jobs:
         env:
           JAVA_OPTS: "-XX:MaxHeapSize=6g"
         run: yarn test:android
+
+      - name: Run Android Lint
+        env:
+          JAVA_OPTS: "-XX:MaxHeapSize=6g"
+        run: |
+          cd example/android
+          ./gradlew :react-native-nitro-sse:lintDebug
 
       - name: Build example for Android
         env:
@@ -160,6 +177,12 @@ jobs:
         with:
           xcode-version: ${{ env.XCODE_VERSION }}
 
+      - name: Run SwiftLint
+        run: |
+          command -v swiftlint >/dev/null || brew install swiftlint
+          swiftlint version
+          swiftlint lint --strict --reporter github-actions-logging ios/*.swift
+
       - name: Cache cocoapods
         id: cocoapods-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -175,12 +198,32 @@ jobs:
 
       - name: Run iOS unit tests
         run: |
+          # Fixed DerivedData path so Periphery can reuse this build's index store.
+          DERIVED_DATA="$RUNNER_TEMP/DerivedData"
+          echo "DERIVED_DATA=$DERIVED_DATA" >> "$GITHUB_ENV"
+
           SIM_ID=$(xcrun simctl list devices available -j | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); const all = Object.values(d.devices).flat(); const iphone = all.find(x => x.isAvailable && x.name.startsWith('iPhone')); if (iphone) process.stdout.write(iphone.udid);")
           if [[ -n "$SIM_ID" ]]; then
-            (cd example/ios && xcodebuild test -workspace NitroSseExample.xcworkspace -scheme NitroSse-Unit-Tests -sdk iphonesimulator -destination "id=$SIM_ID")
+            DESTINATION="id=$SIM_ID"
           else
-            yarn test:ios
+            DESTINATION="platform=iOS Simulator,name=iPhone 16e"
           fi
+          (cd example/ios && xcodebuild test -workspace NitroSseExample.xcworkspace -scheme NitroSse-Unit-Tests -sdk iphonesimulator -destination "$DESTINATION" -derivedDataPath "$DERIVED_DATA")
+
+      - name: Run Periphery
+        run: |
+          command -v periphery >/dev/null || brew install periphery
+          periphery version
+          periphery scan \
+            --project example/ios/NitroSseExample.xcworkspace \
+            --schemes NitroSse-Unit-Tests \
+            --retain-public \
+            --report-include "ios/*.swift" \
+            --relative-results \
+            --strict \
+            --skip-build \
+            --index-store-path "$DERIVED_DATA/Index.noindex/DataStore" \
+            --format github-actions
 
       - name: Build example for iOS
         run: |
