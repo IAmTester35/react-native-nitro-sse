@@ -601,7 +601,8 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             if (requestId != this@NitroSse.requestId) return
             metrics.recordComment(commentBytes, System.currentTimeMillis().toDouble())
         }
-        // Note (v4.0 roadmap): Avoid pushing HEARTBEAT event across JSI; use internal watchdog or onHeartbeat.
+        // NOTE(breaking-change): Push heartbeat across JSI only when JS registers a 'heartbeat' listener / onHeartbeat
+        // (see SseEventType in src/SseInterface.ts). readTimeoutMs does not depend on this event.
         sseDispatcher?.post {
             if (requestId != this@NitroSse.requestId) return@post
             eventBuffer.push(SseEvent(SseEventType.HEARTBEAT, null, null, null, null, comment, null, null, null))

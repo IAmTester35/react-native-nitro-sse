@@ -18,7 +18,10 @@ export type SseEventType =
   | 'message'
   | 'error'
   | 'close'
-  // TODO(breaking-change): Decouple 'heartbeat' from SseEventType into an opt-in callback (onHeartbeat) to eliminate high-frequency JSI bridge overhead.
+  // TODO(breaking-change): Only push heartbeat events across JSI when a 'heartbeat' listener / onHeartbeat is
+  // registered. Today every ':' comment line crosses JSI with its text in `message`, which is costly for servers
+  // that send dense comment padding with batchingIntervalMs 0. Dead-connection detection does not depend on this
+  // event (readTimeoutMs is reset by the transport). Breaking: the legacy onEvent callback would stop receiving it.
   | 'heartbeat'
   | 'state';
 

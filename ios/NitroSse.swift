@@ -761,7 +761,8 @@ extension NitroSse: SseConnectionDelegate {
         guard attemptVersion == self.connectionAttemptVersion else { return }
         let now = Date().timeIntervalSince1970 * 1000
         self.metrics.recordComment(comment, now: now)
-        // Note (v4.0 roadmap): Avoid pushing HEARTBEAT event across JSI; use internal watchdog or onHeartbeat.
+        // NOTE(breaking-change): Push heartbeat across JSI only when JS registers a 'heartbeat' listener / onHeartbeat
+        // (see SseEventType in src/SseInterface.ts). readTimeoutMs does not depend on this event.
         self.eventBuffer.push(
             SseEvent(
                 type: .heartbeat,
