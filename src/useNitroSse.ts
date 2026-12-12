@@ -353,6 +353,9 @@ export function useNitroSse<
         });
 
         clientInstance.addEventListener('state', (e) => {
+          // A server `event: state` shares this listener name (see NitroSseClient._dispatchEvents) but carries no
+          // connection state; it is still delivered via onMessage / events.state.
+          if (e.type !== 'state') return;
           const newState = e.state ?? 'idle';
           setState(newState);
           callbacksRef.current.onStateChange?.(newState);

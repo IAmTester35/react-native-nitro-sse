@@ -1846,6 +1846,88 @@ describe('useNitroSse Hook Tests', () => {
     });
   });
 
+  describe('Server event names colliding with lifecycle names', () => {
+    it('does not change hook state when the server sends `event: state`', () => {
+      const onStateChange = jest.fn();
+      const onMessage = jest.fn();
+      const onServerState = jest.fn();
+      const options: UseNitroSseOptions = {
+        url: TEST_URL,
+        onStateChange,
+        onMessage,
+        events: { state: onServerState },
+      };
+
+      useHookHarness(options);
+      flushEffects();
+      expect(useHookHarness(options).state).toBe('open');
+
+      const serverStateEvent = {
+        type: 'message',
+        event: 'state',
+        data: '{"phase":"lobby"}',
+      };
+      nativeCallback([serverStateEvent]);
+
+      const result = useHookHarness(options);
+      expect(result.state).toBe('open');
+      expect(result.isConnected).toBe(true);
+      expect(onStateChange).not.toHaveBeenCalled();
+      // The payload is still delivered through the message channels.
+      expect(onMessage).toHaveBeenCalledWith(serverStateEvent);
+      expect(onServerState).toHaveBeenCalledWith(serverStateEvent);
+    });
+
+    it('still applies real state transitions after a server `event: state`', () => {
+      const onStateChange = jest.fn();
+      const options: UseNitroSseOptions = { url: TEST_URL, onStateChange };
+
+      useHookHarness(options);
+      flushEffects();
+
+      nativeCallback([
+        { type: 'message', event: 'state', data: 'x' },
+        { type: 'state', state: 'reconnecting' },
+      ]);
+
+      expect(onStateChange).toHaveBeenCalledTimes(1);
+      expect(onStateChange).toHaveBeenCalledWith('reconnecting');
+      expect(useHookHarness(options).state).toBe('reconnecting');
+    });
+
+    // Characterizes current behavior. Changing it is a breaking change planned for v4
+    // (see TODO(breaking-change) in useNitroSse.ts / NitroSseClient.ts).
+    it.each([
+      ['open', 'onOpen'],
+      ['close', 'onClose'],
+      ['error', 'onError'],
+      ['heartbeat', 'onHeartbeat'],
+    ] as const)(
+      'currently routes server `event: %s` to %s, onMessage and events[name]',
+      (name, callbackName) => {
+        const lifecycleCallback = jest.fn();
+        const onMessage = jest.fn();
+        const namedHandler = jest.fn();
+
+        useHookHarness({
+          url: TEST_URL,
+          [callbackName]: lifecycleCallback,
+          onMessage,
+          events: { [name]: namedHandler },
+        });
+        flushEffects();
+
+        const serverEvent = { type: 'message', event: name, data: 'payload' };
+        nativeCallback([serverEvent]);
+
+        expect(lifecycleCallback).toHaveBeenCalledTimes(1);
+        expect(lifecycleCallback).toHaveBeenCalledWith(serverEvent);
+        expect(onMessage).toHaveBeenCalledWith(serverEvent);
+        expect(namedHandler).toHaveBeenCalledWith(serverEvent);
+      }
+    );
+  });
+
   describe('safeSerializeConfig', () => {
     it('should sort object keys deterministically', () => {
       const obj1 = { z: 1, a: 2, m: { y: 10, x: 20 } };

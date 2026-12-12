@@ -328,7 +328,7 @@ useEffect(() => {
 ## Differences from WHATWG EventSource
 
 - Events with a name are delivered to both `message` listeners and listeners registered for that name. In a `message` handler, check `event.event` to avoid handling the same event twice. In the hook, `onMessage` also receives events routed to `events[name]`.
-- Lifecycle names (`open`, `error`, `close`, `heartbeat`, `state`) share a namespace with custom event names. Use `event.type` to tell them apart.
+- Lifecycle names (`open`, `error`, `close`, `heartbeat`, `state`) share a namespace with custom event names. Use `event.type` to tell them apart. In the hook, a server `event: open|close|error|heartbeat` also reaches `onOpen`/`onClose`/`onError`/`onHeartbeat` (with `type: 'message'`); a server `event: state` never changes `state` or calls `onStateChange`.
 - `408`, `429` and `5xx` responses are retried, instead of failing every non-200 response.
 - POST requests, custom headers and `onBeforeRequest` are supported.
 
