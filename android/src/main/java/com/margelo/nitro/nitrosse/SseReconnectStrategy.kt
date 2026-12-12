@@ -104,11 +104,17 @@ class SseReconnectStrategy {
         private const val MIN_RETRY_DELAY_MS = 1000L
         private const val MILLIS_PER_SECOND = 1000L
 
+        /**
+         * Parses `Retry-After` per RFC 7231 §7.1.3 (1*DIGIT delay-seconds or HTTP-date), matching iOS and Web.
+         * Huge delay-seconds saturate to [Long.MAX_VALUE] instead of overflowing to a negative value, so the caller's
+         * maxRetryIntervalMs clamp still applies.
+         */
         fun extractRetryAfterMillis(response: Response?): Long? {
-            val header = response?.header("Retry-After") ?: return null
-            return try {
-                header.toLong() * MILLIS_PER_SECOND
-            } catch (e: NumberFormatException) {
+            val header = response?.header("Retry-After")?.trim() ?: return null
+            return if (header.isNotEmpty() && header.all { it in '0'..'9' }) {
+                val seconds = header.toLongOrNull() ?: Long.MAX_VALUE
+                if (seconds > Long.MAX_VALUE / MILLIS_PER_SECOND) Long.MAX_VALUE else seconds * MILLIS_PER_SECOND
+            } else {
                 response.headers.getDate("Retry-After")?.let {
                     val diff = it.time - System.currentTimeMillis()
                     if (diff > 0) diff else null

@@ -150,6 +150,20 @@ class SseFailureClassifierTest {
             SseFailureClassifier.classify(ctx503, policy)
         )
 
+        // Hostile Retry-After (1 billion years in seconds, or beyond Long) is still clamped to max + jitter
+        for (hostile in listOf("31536000000000000", "99999999999999999999999999")) {
+            val ctxHostile = SseFailureClassifier.buildContext(
+                null,
+                makeResponse(429, mapOf("Retry-After" to hostile)),
+                null
+            )
+            assertEquals(
+                "Retry-After: $hostile",
+                SseFailureDecision.RetryAfter("Retry-After received: 11s", 429.0, 11_000L),
+                SseFailureClassifier.classify(ctxHostile, policy)
+            )
+        }
+
         val ctx429 = SseFailureClassifier.buildContext(null, makeResponse(429), null)
         assertEquals(
             SseFailureDecision.RateLimitBackoff("Rate Limited (429). Retrying with backoff...", 429.0),

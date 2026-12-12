@@ -195,6 +195,13 @@ class NitroSseLogicTest {
         val res3 = createResponse(null)
         assertNull(SseReconnectStrategy.extractRetryAfterMillis(res3))
 
+        // Huge delay-seconds saturate instead of overflowing to a negative value (which collapsed the delay to ~1s)
+        assertEquals(Long.MAX_VALUE, SseReconnectStrategy.extractRetryAfterMillis(createResponse("31536000000000000")))
+        assertEquals(Long.MAX_VALUE, SseReconnectStrategy.extractRetryAfterMillis(createResponse("99999999999999999999999999")))
+
+        // Only 1*DIGIT is valid delay-seconds (RFC 7231 §7.1.3), matching iOS and Web
+        assertEquals(5000L, SseReconnectStrategy.extractRetryAfterMillis(createResponse(" 5 ")))
+        assertNull(SseReconnectStrategy.extractRetryAfterMillis(createResponse("-5")))
     }
 
     @Test

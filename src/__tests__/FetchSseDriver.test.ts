@@ -920,6 +920,27 @@ describe('FetchSseDriver', () => {
     }
   );
 
+  test.each([['31536000000000000'], ['99999999999999999999999999']])(
+    'caps hostile Retry-After %s on HTTP 429 to maxRetryIntervalMs plus jitter',
+    async (retryAfter) => {
+      driver.setup({ url: TEST_URL });
+      globalThis.fetch = jest.fn().mockResolvedValue({
+        status: 429,
+        headers: new Headers({ 'Retry-After': retryAfter }),
+        body: createMockStream([]),
+      });
+
+      driver.start();
+      for (let i = 0; i < 15; i++) {
+        await Promise.resolve();
+      }
+
+      const delay = driver.getStats().lastReconnectDelayMs ?? 0;
+      expect(delay).toBeGreaterThanOrEqual(30500);
+      expect(delay).toBeLessThanOrEqual(31500);
+    }
+  );
+
   test('parses RFC 1123 HTTP-Date in Retry-After header on HTTP 429', async () => {
     const config: SseConfig = {
       url: TEST_URL,

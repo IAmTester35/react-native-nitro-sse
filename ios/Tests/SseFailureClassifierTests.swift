@@ -194,6 +194,18 @@ final class SseFailureClassifierTests: XCTestCase {
             .retryAfter(message: "Retry-After received: 11s", statusCode: 503, delaySeconds: 11.0)
         )
 
+        // Hostile Retry-After (1 billion years in seconds, or beyond Int64) is still clamped to max + jitter
+        for hostile in ["31536000000000000", "99999999999999999999999999"] {
+            let respHostile = makeHttpResponse(statusCode: 429, headers: ["Retry-After": hostile])
+            let errHostile = NSError(domain: "NitroSse", code: 429, userInfo: nil)
+            let ctxHostile = SseFailureClassifier.buildContext(error: errHostile, response: respHostile, errorBody: nil)
+            XCTAssertEqual(
+                SseFailureClassifier.classify(context: ctxHostile, policy: policy),
+                .retryAfter(message: "Retry-After received: 11s", statusCode: 429, delaySeconds: 11.0),
+                "Retry-After: \(hostile)"
+            )
+        }
+
         // 429 without Retry-After falls back to exponential backoff
         let resp429 = makeHttpResponse(statusCode: 429)
         let err429 = NSError(domain: "NitroSse", code: 429, userInfo: nil)
