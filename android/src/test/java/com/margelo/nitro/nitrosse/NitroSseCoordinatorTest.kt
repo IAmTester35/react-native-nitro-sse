@@ -939,6 +939,26 @@ class NitroSseCoordinatorTest {
     }
 
     @Test
+    fun testRestartResetsAuthRetryCounter() {
+        val sse = NitroSse(dispatcher)
+        sse.setup(createMockConfig().copy(maxAuthRetries = 1.0)) { _ -> }
+        detachRealNetwork(sse)
+        drainLoopers()
+
+        val authErrorsField = NitroSse::class.java.getDeclaredField("consecutiveAuthErrors").apply { isAccessible = true }
+        val consecutiveAuth = authErrorsField.get(sse) as java.util.concurrent.atomic.AtomicInteger
+        // Simulate a session that has exhausted its auth retry budget.
+        consecutiveAuth.set(2)
+
+        // restart() is an explicit user action and must grant a fresh auth retry budget (parity with Web and start()).
+        sse.restart()
+        assertEquals("restart() must reset consecutiveAuthErrors", 0, consecutiveAuth.get())
+
+        sse.stop()
+        drainLoopers()
+    }
+
+    @Test
     fun testStopCancelsSocketImmediatelyEvenWhenDispatcherQueued() {
         val sse = NitroSse(dispatcher)
         val config = createMockConfig()
@@ -1106,6 +1126,65 @@ class NitroSseCoordinatorTest {
         // 4. Receive event with empty id="" -> resets lastProcessedId to null per WHATWG SSE spec
         sse.connectionDidUpdateLastEventId("", currentReqId)
         sse.connectionDidReceiveMessage("", "message", "reset", currentReqId)
+        drainLoopers()
+        assertNull(lastIdField.get(sse))
+
+        sse.stop()
+        drainLoopers()
+    }
+
+    @Test
+    fun testSetupAgainClearsLastProcessedId() {
+        val sse = NitroSse(dispatcher)
+        sse.setup(createMockConfig()) { _ -> }
+        detachRealNetwork(sse)
+        drainLoopers()
+
+        val lastIdField = NitroSse::class.java.getDeclaredField("lastProcessedId").apply { isAccessible = true }
+        sse.setLastProcessedId("org-a-42")
+        drainLoopers()
+        assertEquals("org-a-42", lastIdField.get(sse))
+
+        sse.setup(createMockConfig()) { _ -> }
+        detachRealNetwork(sse)
+        drainLoopers()
+        assertNull(lastIdField.get(sse))
+
+        sse.stop()
+        drainLoopers()
+    }
+
+    @Test
+    fun testSetupAgainAdoptsLastEventIdHeader() {
+        val sse = NitroSse(dispatcher)
+        sse.setup(createMockConfig().copy(headers = mapOf("Last-Event-ID" to "a-1"))) { _ -> }
+        detachRealNetwork(sse)
+        drainLoopers()
+
+        val lastIdField = NitroSse::class.java.getDeclaredField("lastProcessedId").apply { isAccessible = true }
+        assertEquals("a-1", lastIdField.get(sse))
+
+        sse.setup(createMockConfig().copy(headers = mapOf("last-event-id" to "b-7"))) { _ -> }
+        detachRealNetwork(sse)
+        drainLoopers()
+        assertEquals("b-7", lastIdField.get(sse))
+
+        sse.stop()
+        drainLoopers()
+    }
+
+    @Test
+    fun testSetupWithEmptyLastEventIdHeaderClearsId() {
+        val sse = NitroSse(dispatcher)
+        sse.setup(createMockConfig().copy(headers = mapOf("Last-Event-ID" to "a-1"))) { _ -> }
+        detachRealNetwork(sse)
+        drainLoopers()
+
+        val lastIdField = NitroSse::class.java.getDeclaredField("lastProcessedId").apply { isAccessible = true }
+        assertEquals("a-1", lastIdField.get(sse))
+
+        sse.setup(createMockConfig().copy(headers = mapOf("Last-Event-ID" to ""))) { _ -> }
+        detachRealNetwork(sse)
         drainLoopers()
         assertNull(lastIdField.get(sse))
 

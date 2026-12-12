@@ -116,11 +116,12 @@ class NitroSse: HybridNitroSseSpec {
             self.config = config
             self.requestInterceptor = onBeforeRequest
             self.metrics.resetSessionByteCounters()
-            if self.lastProcessedId == nil {
-                self.lastProcessedId = config.headers?.first {
-                    $0.key.caseInsensitiveCompare("Last-Event-Id") == .orderedSame
-                }?.value
-            }
+            // Each setup() starts a new session: seed from the config header (empty -> nil),
+            // never carry over the previous session's id.
+            let headerId = config.headers?.first {
+                $0.key.caseInsensitiveCompare("Last-Event-Id") == .orderedSame
+            }?.value
+            self.lastProcessedId = (headerId?.isEmpty ?? true) ? nil : headerId
 
             self.eventBuffer.configure(
                 batchingIntervalMs: config.batchingIntervalMs ?? 0,
@@ -245,7 +246,8 @@ class NitroSse: HybridNitroSseSpec {
             guard self.config != nil else { return }
             self.stopInternal(emitClosed: false)
             self.isRunning = true
-            self.startConnectionAttempt(state: .reconnecting, resetRetryState: false)
+            // An explicit restart grants a fresh retry budget (auth counter + backoff), matching start() and Web.
+            self.startConnectionAttempt(state: .reconnecting, resetRetryState: true)
         }
         if dispatcher.isCurrentDispatcher() {
             task()
@@ -759,7 +761,8 @@ extension NitroSse: SseConnectionDelegate {
         guard attemptVersion == self.connectionAttemptVersion else { return }
         let now = Date().timeIntervalSince1970 * 1000
         self.metrics.recordComment(comment, now: now)
-        // Note (v4.0 roadmap): Avoid pushing HEARTBEAT event across JSI; use internal watchdog or onHeartbeat.
+        // NOTE(breaking-change): Push heartbeat across JSI only when JS registers a 'heartbeat' listener / onHeartbeat
+        // (see SseEventType in src/SseInterface.ts). readTimeoutMs does not depend on this event.
         self.eventBuffer.push(
             SseEvent(
                 type: .heartbeat,

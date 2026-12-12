@@ -401,6 +401,53 @@ describe('NitroSseModule Unit Tests', () => {
     });
   });
 
+  // Characterizes current behavior. Isolating lifecycle names is a breaking change planned for v4
+  // (see TODO(breaking-change) in NitroSseClient._dispatchEvents).
+  it.each(['open', 'error', 'close', 'heartbeat', 'state'])(
+    'currently delivers server `event: %s` to both message and lifecycle listeners',
+    (name) => {
+      jest.isolateModules(() => {
+        const { createNitroSse } = require('../index');
+        const client = createNitroSse();
+        const messageListener = jest.fn();
+        const lifecycleListener = jest.fn();
+        client.addEventListener('message', messageListener);
+        client.addEventListener(name, lifecycleListener);
+        client.setup({ url: TEST_URL });
+
+        const serverEvent = { type: 'message', event: name, data: 'payload' };
+        mockNative.setup.mock.calls[0][1]([serverEvent]);
+
+        expect(messageListener).toHaveBeenCalledTimes(1);
+        expect(messageListener).toHaveBeenCalledWith(serverEvent);
+        expect(lifecycleListener).toHaveBeenCalledTimes(1);
+        expect(lifecycleListener).toHaveBeenCalledWith(serverEvent);
+        client.dispose();
+      });
+    }
+  );
+
+  it('does not synthesize close or report unhandled errors for server lifecycle-named events', () => {
+    jest.isolateModules(() => {
+      const { createNitroSse } = require('../index');
+      const client = createNitroSse();
+      const closeListener = jest.fn();
+      client.addEventListener('close', closeListener);
+      client.setup({ url: TEST_URL });
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+      mockNative.setup.mock.calls[0][1]([
+        { type: 'message', event: 'state', data: 'closed', state: undefined },
+        { type: 'message', event: 'error', data: '{"code":"X"}' },
+      ]);
+
+      expect(closeListener).not.toHaveBeenCalled();
+      expect(warnSpy).not.toHaveBeenCalled();
+      warnSpy.mockRestore();
+      client.dispose();
+    });
+  });
+
   describe('Mock Streaming Feature', () => {
     beforeEach(() => {
       jest.useFakeTimers();
@@ -2333,5 +2380,60 @@ describe('NitroSseModule Unit Tests', () => {
         warnSpy.mockRestore();
       }
     });
+  });
+});
+
+describe('Last-Event-ID session semantics', () => {
+  const makeFakeDriver = () => ({
+    setup: jest.fn(),
+    start: jest.fn(),
+    stop: jest.fn(),
+    restart: jest.fn(),
+    flush: jest.fn(),
+    isConnected: jest.fn(() => false),
+    getStats: jest.fn(),
+    getState: jest.fn(() => 'idle'),
+    updateHeaders: jest.fn(),
+    setLastProcessedId: jest.fn(),
+    injectMockEvent: jest.fn(),
+    dispose: jest.fn(),
+  });
+
+  let fakeDriver: ReturnType<typeof makeFakeDriver>;
+  let client: any;
+
+  beforeEach(() => {
+    const { NitroSseClient } = require('../NitroSseClient');
+    fakeDriver = makeFakeDriver();
+    client = NitroSseClient.fromDriver(fakeDriver);
+  });
+
+  afterEach(() => {
+    client.dispose();
+  });
+
+  test('setLastProcessedId before setup() is re-applied after driver setup', () => {
+    client.setLastProcessedId('pre-1');
+    client.setup({ url: TEST_URL });
+    const setupOrder = fakeDriver.setup.mock.invocationCallOrder[0]!;
+    const lastCall = fakeDriver.setLastProcessedId.mock.calls.at(-1);
+    const lastOrder =
+      fakeDriver.setLastProcessedId.mock.invocationCallOrder.at(-1)!;
+    expect(lastCall).toEqual(['pre-1']);
+    expect(lastOrder).toBeGreaterThan(setupOrder);
+  });
+
+  test('pending Last-Event-ID is applied only once', () => {
+    client.setLastProcessedId('pre-1');
+    client.setup({ url: TEST_URL });
+    fakeDriver.setLastProcessedId.mockClear();
+    client.setup({ url: TEST_URL });
+    expect(fakeDriver.setLastProcessedId).not.toHaveBeenCalled();
+  });
+
+  test('setLastProcessedId after setup() is not deferred', () => {
+    client.setup({ url: TEST_URL });
+    client.setLastProcessedId('post-1');
+    expect(fakeDriver.setLastProcessedId).toHaveBeenCalledWith('post-1');
   });
 });

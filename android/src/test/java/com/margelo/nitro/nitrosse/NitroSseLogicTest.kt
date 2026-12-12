@@ -67,6 +67,36 @@ class NitroSseLogicTest {
         assertTrue("Delay $delayNonError should be <= 1500", delayNonError <= 1500)
     }
 
+    /** A hostile or misconfigured server must not be able to freeze reconnects with a huge `retry:` (parity with Web). */
+    @Test
+    fun testServerRetryIsCappedByMaxRetryIntervalOnCleanClose() {
+        val strategy = SseReconnectStrategy()
+        strategy.configure(1000.0, 30000.0, 0.0, -1)
+
+        strategy.updateRetryInterval(120_000.0)
+        assertEquals(30_000L, strategy.nextDelay(isError = false))
+
+        strategy.updateRetryInterval(Long.MAX_VALUE.toDouble()) // accepted by the parser
+        assertEquals(30_000L, strategy.nextDelay(isError = false))
+
+        // Values below the cap are still honored.
+        strategy.updateRetryInterval(5_000.0)
+        assertEquals(5_000L, strategy.nextDelay(isError = false))
+    }
+
+    /** Before the cap, `retry: Long.MAX_VALUE` produced delays that overflow Handler.postDelayed and fire instantly. */
+    @Test
+    fun testServerRetryCapAppliesBeforeJitter() {
+        val strategy = SseReconnectStrategy()
+        strategy.configure(1000.0, 30000.0, 0.5, -1)
+        strategy.updateRetryInterval(Long.MAX_VALUE.toDouble())
+        repeat(50) {
+            val delay = strategy.nextDelay(isError = false)
+            assertTrue("Delay $delay should be >= 15000", delay >= 15_000L)
+            assertTrue("Delay $delay should be <= 45000", delay <= 45_000L)
+        }
+    }
+
     @Test
     fun testMaxReconnectAttemptsStop() {
         val strategy = SseReconnectStrategy()
@@ -164,6 +194,14 @@ class NitroSseLogicTest {
         // Missing header returns null to signal default backoff strategy
         val res3 = createResponse(null)
         assertNull(SseReconnectStrategy.extractRetryAfterMillis(res3))
+
+        // Huge delay-seconds saturate instead of overflowing to a negative value (which collapsed the delay to ~1s)
+        assertEquals(Long.MAX_VALUE, SseReconnectStrategy.extractRetryAfterMillis(createResponse("31536000000000000")))
+        assertEquals(Long.MAX_VALUE, SseReconnectStrategy.extractRetryAfterMillis(createResponse("99999999999999999999999999")))
+
+        // Only 1*DIGIT is valid delay-seconds (RFC 7231 §7.1.3), matching iOS and Web
+        assertEquals(5000L, SseReconnectStrategy.extractRetryAfterMillis(createResponse(" 5 ")))
+        assertNull(SseReconnectStrategy.extractRetryAfterMillis(createResponse("-5")))
     }
 
     @Test

@@ -105,11 +105,10 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             this.config = config
             this.requestInterceptor = onBeforeRequest
             metrics.resetSessionByteCounters()
-            if (this.lastProcessedId == null) {
-                this.lastProcessedId = config.headers?.entries?.firstOrNull {
-                    it.key.equals("Last-Event-ID", ignoreCase = true)
-                }?.value
-            }
+            // Each setup() starts a new session: adopt the first Last-Event-ID header (empty -> null).
+            this.lastProcessedId = config.headers?.entries?.firstOrNull {
+                it.key.equals("Last-Event-ID", ignoreCase = true)
+            }?.value?.takeIf { it.isNotEmpty() }
 
             ensureDispatcherAndEventBuffer(config, onEvent)
 
@@ -602,7 +601,8 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             if (requestId != this@NitroSse.requestId) return
             metrics.recordComment(commentBytes, System.currentTimeMillis().toDouble())
         }
-        // Note (v4.0 roadmap): Avoid pushing HEARTBEAT event across JSI; use internal watchdog or onHeartbeat.
+        // NOTE(breaking-change): Push heartbeat across JSI only when JS registers a 'heartbeat' listener / onHeartbeat
+        // (see SseEventType in src/SseInterface.ts). readTimeoutMs does not depend on this event.
         sseDispatcher?.post {
             if (requestId != this@NitroSse.requestId) return@post
             eventBuffer.push(SseEvent(SseEventType.HEARTBEAT, null, null, null, null, comment, null, null, null))
@@ -783,6 +783,8 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         // A subsequent stop()/dispose() bumps the version and thereby invalidates this queued restart, instead of
         // the restart task resurrecting a stream the caller has already stopped.
         isRunning.set(true)
+        // An explicit restart grants a fresh auth retry budget, matching start() (beginConnectionCycle) and Web.
+        consecutiveAuthErrors.set(0)
         val version = connectionAttemptVersion.incrementAndGet()
         // Detach the current socket immediately so its late callbacks are rejected as stale (requestId cleared).
         clearActiveRequestAndReportEnd()

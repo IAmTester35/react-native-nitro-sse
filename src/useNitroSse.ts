@@ -57,13 +57,19 @@ export interface UseNitroSseReturn {
   start: () => void;
   /** Stop the stream manually */
   stop: () => void;
-  /** Restart the stream manually (stop + start) */
+  /**
+   * Reconnect with a fresh handshake. Resets the auth retry counter; usable to recover from `failed`.
+   */
   restart: () => void;
   /** Force flush buffered events to JS */
   flush: () => void;
   /** Update request headers */
   updateHeaders: (headers: Record<string, string>) => void;
-  /** Set last processed event ID */
+  /**
+   * Set the `Last-Event-ID` sent on subsequent reconnects. Only applies once `isReady` is true
+   * (before that it only logs a warning). The id is lost when the client is re-created (config change
+   * or removed header key); to resume on mount, pass `headers: { 'Last-Event-ID': savedId }`.
+   */
   setLastProcessedId: (id: string) => void;
   /** Get connection statistics */
   getStats: () => SseStats | undefined;
@@ -291,6 +297,9 @@ export function useNitroSse<
         clientInstance.setup(config);
 
         clientInstance.addEventListener<TMessage>('message', (e) => {
+          // NOTE: onMessage receives every message event, including named ones that are also routed to
+          // events[name] below — mirrors NitroSseClient's dual dispatch (deviates from WHATWG EventSource).
+          // TODO(breaking-change): Route named events to events[name] only, together with NitroSseClient.
           try {
             callbacksRef.current.onMessage?.(e);
           } catch (err) {
@@ -344,6 +353,9 @@ export function useNitroSse<
         });
 
         clientInstance.addEventListener('state', (e) => {
+          // A server `event: state` shares this listener name (see NitroSseClient._dispatchEvents) but carries no
+          // connection state; it is still delivered via onMessage / events.state.
+          if (e.type !== 'state') return;
           const newState = e.state ?? 'idle';
           setState(newState);
           callbacksRef.current.onStateChange?.(newState);

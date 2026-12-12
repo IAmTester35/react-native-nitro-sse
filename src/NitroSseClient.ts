@@ -380,6 +380,7 @@ export class NitroSseClient implements SseClient {
   private _config?: SseConfig;
   private _isDisposed = false;
   private _pendingHeaders: Record<string, string> = {};
+  private _pendingLastEventId?: string;
   private _unhandledErrorReporter = new UnhandledSseErrorReporter();
   private _warnedInsecureInterceptorUrl: string | null = null;
   private _isConfiguring = false;
@@ -531,6 +532,13 @@ export class NitroSseClient implements SseClient {
 
     // Delegate setup to the driver
     this._driver.setup(this._config, safeOnBeforeRequest);
+
+    // Drivers reset Last-Event-ID on setup(); re-apply an id set before setup().
+    if (this._pendingLastEventId !== undefined) {
+      const pendingId = this._pendingLastEventId;
+      this._pendingLastEventId = undefined;
+      this._driver.setLastProcessedId(pendingId);
+    }
   }
 
   addEventListener<TData = AnyMap>(
@@ -620,6 +628,12 @@ export class NitroSseClient implements SseClient {
           this._unhandledErrorReporter.report('[NitroSse]', event);
         }
       }
+      // NOTE: Deviates from WHATWG EventSource. A named event (`event: <name>`) is emitted to BOTH
+      // 'message' and '<name>' listeners; the spec dispatches it to '<name>' only. Server event names
+      // also share the namespace with lifecycle events ('open', 'error', 'close', 'heartbeat', 'state'),
+      // so e.g. `event: error` reaches 'error' listeners with `type: 'message'`.
+      // TODO(breaking-change): Dispatch named events to their own listeners only and isolate lifecycle
+      // names. Must ship together with the matching change in useNitroSse (onMessage + events).
       if (event.type) {
         this._emit(event.type, event);
       }
@@ -750,6 +764,9 @@ export class NitroSseClient implements SseClient {
         { received: id }
       );
     }
+    if (!this._config) {
+      this._pendingLastEventId = id;
+    }
     this._driver.setLastProcessedId(id);
   }
 
@@ -771,6 +788,7 @@ export class NitroSseClient implements SseClient {
     this._listeners.clear();
     this._legacyCallback = undefined;
     this._pendingHeaders = {};
+    this._pendingLastEventId = undefined;
     this._unhandledErrorReporter.reset();
     this._warnedInsecureInterceptorUrl = null;
     this._driver.dispose();

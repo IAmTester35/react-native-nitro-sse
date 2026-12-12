@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.3.1
+
+### Fixed
+
+- **Last-Event-ID**: `setup()` now starts a fresh session — the previous id is no longer sent, and a `Last-Event-ID` header in the new config is applied. `start()`, `stop()`, `restart()`, and reconnects keep the current id. To rotate tokens without losing the resume position, use `updateHeaders()` / `onBeforeRequest`.
+- **Auth Retry (iOS/Android)**: `restart()` now resets the `maxAuthRetries` counter, matching `start()` and Web.
+- **Reconnect Delay Cap (iOS/Android)**: The server's `retry:` field is now capped by `maxRetryIntervalMs` after a clean close, matching Web.
+- **Hook State**: A server `event: state` no longer resets `useNitroSse`'s `state` to `idle` or calls `onStateChange`. It is still delivered to `onMessage` and `events.state`.
+
+### Documentation
+
+- Documented connection recovery, `maxAuthRetries`, `readTimeoutMs`, Last-Event-ID, named-event dispatch, and differences from WHATWG EventSource.
+
 ## 3.3.0
 
 ### Performance

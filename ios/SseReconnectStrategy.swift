@@ -74,7 +74,8 @@ class SseReconnectStrategy {
             }
             backoffCounter += 1
         } else {
-            base = retryInterval
+            // Cap server `retry:` so a hostile or misconfigured server cannot freeze reconnects (parity with Web).
+            base = min(retryInterval, maxRetryInterval)
         }
 
         let delay = base * (1.0 - jitterFactor + Double.random(in: 0...(2 * jitterFactor)))

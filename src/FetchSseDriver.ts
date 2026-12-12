@@ -1,4 +1,4 @@
-import type { SseDriver } from './SseDriver';
+import { findLastEventIdHeader, type SseDriver } from './SseDriver';
 import type {
   SseConfig,
   SseDisconnectReason,
@@ -222,14 +222,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     this._dynamicHeaders = {};
     this._wasRunningBeforeNetworkLoss = false;
 
-    if (this._lastProcessedId === undefined && config.headers) {
-      const headerEntry = Object.entries(config.headers).find(
-        ([k]) => k.toLowerCase() === 'last-event-id'
-      );
-      if (headerEntry) {
-        this._lastProcessedId = headerEntry[1];
-      }
-    }
+    this._lastProcessedId = findLastEventIdHeader(config.headers);
 
     this._reconnectStrategy.configure(
       config.retryIntervalMs,

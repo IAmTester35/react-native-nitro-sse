@@ -18,12 +18,18 @@ export type SseEventType =
   | 'message'
   | 'error'
   | 'close'
-  // TODO(breaking-change): Decouple 'heartbeat' from SseEventType into an opt-in callback (onHeartbeat) to eliminate high-frequency JSI bridge overhead.
+  // TODO(breaking-change): Only push heartbeat events across JSI when a 'heartbeat' listener / onHeartbeat is
+  // registered. Today every ':' comment line crosses JSI with its text in `message`, which is costly for servers
+  // that send dense comment padding with batchingIntervalMs 0. Dead-connection detection does not depend on this
+  // event (readTimeoutMs is reset by the transport). Breaking: the legacy onEvent callback would stop receiving it.
   | 'heartbeat'
   | 'state';
 
 /**
  * State of the SSE connection.
+ * `failed` is terminal: no automatic recovery, even on network or foreground changes.
+ * Call `start()` to begin a fresh cycle.
+ * @see README "Connection Lifecycle & Recovery"
  */
 export type SseState =
   | 'idle'
@@ -75,7 +81,9 @@ export interface SseConfig {
   /**
    * Maximum idle time (in ms) allowed between receiving data packets or heartbeats.
    * If the server remains silent longer than this, the connection is considered stalled and will reconnect.
-   * Increase this for streams that transmit data infrequently.
+   * Any received data, including `:` comments, resets the timer. Recommended: 2-3x the server
+   * heartbeat interval (e.g. 15s heartbeat => 45000); the default can hide a dead connection for 5 min.
+   * @see README "Connection Lifecycle & Recovery"
    * @default 300000
    */
   readTimeoutMs?: number;
@@ -88,7 +96,8 @@ export interface SseConfig {
    */
   retryIntervalMs?: number;
   /**
-   * Maximum delay (in ms) for reconnection attempts.
+   * Maximum delay (in ms) for reconnection attempts, applied before jitter. Also caps the server's
+   * `retry:` field and HTTP `Retry-After`, so a server cannot postpone reconnects indefinitely.
    * @default 30000
    */
   maxRetryIntervalMs?: number;
@@ -105,7 +114,11 @@ export interface SseConfig {
    */
   maxReconnectAttempts?: number;
   /**
-   * Maximum number of retries when encountering HTTP 401/403 auth errors before stopping.
+   * Maximum consecutive retries on HTTP 401/403 (or `onBeforeRequest` failures) before stopping.
+   * Total attempts = 1 + maxAuthRetries; 0 stops at the first 401/403. Ignored without
+   * `onBeforeRequest`. Resets on open, `start()` and `restart()`.
+   * Retries also count toward `maxReconnectAttempts`.
+   * @see README "maxAuthRetries semantics"
    * @default 3
    */
   maxAuthRetries?: number;
@@ -164,7 +177,10 @@ export interface SseMockEvent {
   parsedData?: AnyMap;
   /** The event ID, if provided. */
   id?: string;
-  /** The event name, if provided (internal 'event' field in SSE). */
+  /**
+   * The event name, if provided (internal 'event' field in SSE).
+   * Named events are delivered to both 'message' listeners and listeners registered for this name; check this field in 'message' handlers to avoid handling an event twice.
+   */
   event?: string;
   /** System message or error description. */
   message?: string;
@@ -229,7 +245,10 @@ export interface SseEvent<TData = AnyMap> {
   parsedData?: TData;
   /** The event ID, if provided. */
   id?: string;
-  /** The event name, if provided (internal 'event' field in SSE). */
+  /**
+   * The event name, if provided (internal 'event' field in SSE).
+   * Named events are delivered to both 'message' listeners and listeners registered for this name; check this field in 'message' handlers to avoid handling an event twice.
+   */
   event?: string;
   /** System message or error description. */
   message?: string;
@@ -335,6 +354,7 @@ export interface SseClient {
   /**
    * Register a listener for a specific event type ('message', 'open', etc.)
    * or a custom SSE event name (from the 'event:' field).
+   * Server event names share the namespace with lifecycle types ('open', 'error', 'close', 'heartbeat', 'state'); use event.type to tell them apart.
    */
   addEventListener<TData = AnyMap>(
     type: string,
@@ -358,7 +378,11 @@ export interface SseClient {
   start(): void;
   /** Stop the connection. */
   stop(): void;
-  /** Restart the connection (stop + start). */
+  /**
+   * Restart the connection (stop + start). Resets the auth retry counter and backoff, so it can
+   * also be used to recover from `failed`.
+   * @see README "Connection Lifecycle & Recovery"
+   */
   restart(): void;
   /** Force flush buffered events to JS. */
   flush(): void;
@@ -371,7 +395,11 @@ export interface SseClient {
   getStats(): SseStats;
   /** Manually update headers. */
   updateHeaders(headers: Record<string, string>): void;
-  /** Set last event ID. */
+  /**
+   * Set the event ID sent as `Last-Event-ID` on reconnects. Every `setup()` resets it to the
+   * `Last-Event-ID` config header (or none); a value set before the first `setup()` wins.
+   * @see README "Last-Event-ID"
+   */
   setLastProcessedId(id: string): void;
   /** Manually inject a mock event into the stream (for testing/debugging). */
   injectMockEvent(event: Partial<SseEvent>): void;

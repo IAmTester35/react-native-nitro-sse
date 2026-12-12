@@ -767,6 +767,47 @@ class NitroSseCoordinatorTests: XCTestCase {
         XCTAssertEqual(try! sse.getStats().totalBytesReceived, 54.0)
     }
 
+    func testSetupAgainClearsLastProcessedId() {
+        let dispatcher = MockSseDispatcher()
+        let sse = NitroSse(dispatcher: dispatcher)
+
+        try! sse.setup(config: createMockConfig()) { _ in }
+        dispatcher.executeAllPendingBlocks()
+        sse.setLastProcessedId(id: "org-a-42")
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(sse.lastProcessedId, "org-a-42")
+
+        try! sse.setup(config: createMockConfig()) { _ in }
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertNil(sse.lastProcessedId)
+    }
+
+    func testSetupAgainAdoptsLastEventIdHeader() {
+        let dispatcher = MockSseDispatcher()
+        let sse = NitroSse(dispatcher: dispatcher)
+
+        try! sse.setup(config: createMockConfig().copyWith(headers: ["Last-Event-ID": "a-1"])) { _ in }
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(sse.lastProcessedId, "a-1")
+
+        try! sse.setup(config: createMockConfig().copyWith(headers: ["last-event-id": "b-7"])) { _ in }
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(sse.lastProcessedId, "b-7")
+    }
+
+    func testSetupWithEmptyLastEventIdHeaderClearsId() {
+        let dispatcher = MockSseDispatcher()
+        let sse = NitroSse(dispatcher: dispatcher)
+
+        try! sse.setup(config: createMockConfig().copyWith(headers: ["Last-Event-ID": "a-1"])) { _ in }
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(sse.lastProcessedId, "a-1")
+
+        try! sse.setup(config: createMockConfig().copyWith(headers: ["Last-Event-ID": ""])) { _ in }
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertNil(sse.lastProcessedId)
+    }
+
     func testEmptyIdResetsLastProcessedId() {
         let dispatcher = MockSseDispatcher()
         let sse = NitroSse(dispatcher: dispatcher)
@@ -840,6 +881,47 @@ class NitroSseCoordinatorTests: XCTestCase {
         sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
         dispatcher.executeAllPendingBlocks()
         XCTAssertEqual(try! sse.getState(), .failed)
+
+        sse.stop()
+    }
+
+    func testRestartResetsAuthRetryCounter() {
+        let dispatcher = MockSseDispatcher()
+        let sse = NitroSse(dispatcher: dispatcher)
+        let config = createMockConfig(maxReconnectAttempts: 10).copyWith(maxAuthRetries: 1)
+
+        let interceptor = { () -> Promise<Promise<Dictionary<String, String>>> in
+            return Promise<Promise<Dictionary<String, String>>>.async {
+                return Promise<Dictionary<String, String>>.async {
+                    return ["Authorization": "Bearer token"]
+                }
+            }
+        }
+
+        try! sse.setup(config: config, onEvent: { _ in }, onBeforeRequest: interceptor)
+        dispatcher.executeAllPendingBlocks()
+        try! sse.start()
+        Thread.sleep(forTimeInterval: 0.05)
+        dispatcher.executeAllPendingBlocks()
+
+        let error = NSError(domain: "NSURLErrorDomain", code: 401, userInfo: nil)
+
+        // Exhaust maxAuthRetries = 1: retry once, then fail.
+        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(try! sse.getState(), .reconnecting)
+        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(try! sse.getState(), .failed)
+
+        // restart() is an explicit user action and must grant a fresh auth retry budget.
+        sse.restart()
+        Thread.sleep(forTimeInterval: 0.05)
+        dispatcher.executeAllPendingBlocks()
+
+        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(try! sse.getState(), .reconnecting)
 
         sse.stop()
     }
