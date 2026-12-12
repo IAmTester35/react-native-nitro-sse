@@ -1114,6 +1114,65 @@ class NitroSseCoordinatorTest {
     }
 
     @Test
+    fun testSetupAgainClearsLastProcessedId() {
+        val sse = NitroSse(dispatcher)
+        sse.setup(createMockConfig()) { _ -> }
+        detachRealNetwork(sse)
+        drainLoopers()
+
+        val lastIdField = NitroSse::class.java.getDeclaredField("lastProcessedId").apply { isAccessible = true }
+        sse.setLastProcessedId("org-a-42")
+        drainLoopers()
+        assertEquals("org-a-42", lastIdField.get(sse))
+
+        sse.setup(createMockConfig()) { _ -> }
+        detachRealNetwork(sse)
+        drainLoopers()
+        assertNull(lastIdField.get(sse))
+
+        sse.stop()
+        drainLoopers()
+    }
+
+    @Test
+    fun testSetupAgainAdoptsLastEventIdHeader() {
+        val sse = NitroSse(dispatcher)
+        sse.setup(createMockConfig().copy(headers = mapOf("Last-Event-ID" to "a-1"))) { _ -> }
+        detachRealNetwork(sse)
+        drainLoopers()
+
+        val lastIdField = NitroSse::class.java.getDeclaredField("lastProcessedId").apply { isAccessible = true }
+        assertEquals("a-1", lastIdField.get(sse))
+
+        sse.setup(createMockConfig().copy(headers = mapOf("last-event-id" to "b-7"))) { _ -> }
+        detachRealNetwork(sse)
+        drainLoopers()
+        assertEquals("b-7", lastIdField.get(sse))
+
+        sse.stop()
+        drainLoopers()
+    }
+
+    @Test
+    fun testSetupWithEmptyLastEventIdHeaderClearsId() {
+        val sse = NitroSse(dispatcher)
+        sse.setup(createMockConfig().copy(headers = mapOf("Last-Event-ID" to "a-1"))) { _ -> }
+        detachRealNetwork(sse)
+        drainLoopers()
+
+        val lastIdField = NitroSse::class.java.getDeclaredField("lastProcessedId").apply { isAccessible = true }
+        assertEquals("a-1", lastIdField.get(sse))
+
+        sse.setup(createMockConfig().copy(headers = mapOf("Last-Event-ID" to ""))) { _ -> }
+        detachRealNetwork(sse)
+        drainLoopers()
+        assertNull(lastIdField.get(sse))
+
+        sse.stop()
+        drainLoopers()
+    }
+
+    @Test
     fun testCoordinatorPreservesLastEventIdFromIdUpdateWithoutData() {
         val sse = NitroSse(dispatcher)
         val config = createMockConfig()

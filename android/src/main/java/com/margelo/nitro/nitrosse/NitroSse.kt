@@ -105,11 +105,10 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             this.config = config
             this.requestInterceptor = onBeforeRequest
             metrics.resetSessionByteCounters()
-            if (this.lastProcessedId == null) {
-                this.lastProcessedId = config.headers?.entries?.firstOrNull {
-                    it.key.equals("Last-Event-ID", ignoreCase = true)
-                }?.value
-            }
+            // Each setup() starts a new session: adopt the first Last-Event-ID header (empty -> null).
+            this.lastProcessedId = config.headers?.entries?.firstOrNull {
+                it.key.equals("Last-Event-ID", ignoreCase = true)
+            }?.value?.takeIf { it.isNotEmpty() }
 
             ensureDispatcherAndEventBuffer(config, onEvent)
 
