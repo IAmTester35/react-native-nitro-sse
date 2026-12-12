@@ -99,10 +99,8 @@ bash scripts/check-native.sh --strict   # missing tools fail the run (automatic 
 Runs Android Lint, Detekt, SwiftLint and Periphery. GitHub Actions (`.github/workflows/ci.yml`) runs the same checks per platform instead of calling the script: Detekt + Android Lint in `build-android` (Detekt CLI jar pinned by version and SHA-256), SwiftLint + Periphery in `build-ios` (Periphery reuses the unit-test index store via `--skip-build`).
 
 ### Package Release Workflow
-Uses `release-it` to automate local version bumping (SemVer), Git tag creation, and Changelog generation:
+There is no local release tool. The owner bumps `version` in `package.json` **manually** and writes the `CHANGELOG.md` entry by hand, at the top of the file, as `## <version>`.
 
-```bash
-yarn release
-```
+After merging to `main` (stable) or `beta` (pre-release), and once CI passes, `.github/workflows/publish.yml` publishes that version to npm if it is not already published. It also creates the `v<version>` GitHub Release, with notes taken from the first `## ` section of `CHANGELOG.md`.
 
-*Note: Automated npm publishing and GitHub Release generation are authoritatively handled by GitHub Actions (`.github/workflows/publish.yml`) upon pushing the release commit and tag.*
+*Agents: bumping `package.json` version by hand is the expected process. Never run `npm publish` or create tags/releases locally.*

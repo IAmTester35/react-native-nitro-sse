@@ -55,7 +55,6 @@
     "test:ios": "(cd example/ios && xcodebuild test -workspace NitroSseExample.xcworkspace -scheme NitroSse-Unit-Tests -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 16e')",
     "test:native": "yarn test:android && yarn test:ios",
     "ci": "yarn lint && yarn typecheck && yarn knip && yarn jscpd && yarn test && yarn prepare && (cd example/ios && pod install) && bash scripts/check-native.sh && yarn test:native && yarn turbo run build:android build:ios && node -e \"console.log('Everything \\x1b[1;32msuccessful\\x1b[0m')\"",
-    "release": "release-it --only-version",
     "server": "node example/script/sse-server.mjs",
     "bench:server": "node example/script/sse-benchmark-server.mjs",
     "lint": "eslint \"**/*.{js,ts,tsx}\""
@@ -94,7 +93,6 @@
     "@react-native/babel-preset": "0.88.0",
     "@react-native/eslint-config": "0.88.0",
     "@react-native/jest-preset": "0.88.0",
-    "@release-it/conventional-changelog": "^10.0.1",
     "@types/jest": "^29.5.14",
     "@types/react": "^19.3.0",
     "commitlint": "^19.8.1",
@@ -112,7 +110,6 @@
     "react-native": "0.88.0",
     "react-native-builder-bob": "^0.40.17",
     "react-native-nitro-modules": "0.37.2",
-    "release-it": "^19.0.4",
     "turbo": "^2.5.6",
     "typescript": "^5.9.2"
   },
@@ -162,25 +159,6 @@
       "@commitlint/config-conventional"
     ]
   },
-  "release-it": {
-    "git": {
-      "commitMessage": "chore: release ${version}",
-      "tagName": "v${version}"
-    },
-    "npm": {
-      "publish": true
-    },
-    "github": {
-      "release": true
-    },
-    "plugins": {
-      "@release-it/conventional-changelog": {
-        "preset": {
-          "name": "angular"
-        }
-      }
-    }
-  },
   "prettier": {
     "quoteProps": "consistent",
     "singleQuote": true,
@@ -194,7 +172,6 @@
     "tools": [
       "jest",
       "lefthook",
-      "release-it",
       "eslint"
     ],
     "version": "0.57.0"

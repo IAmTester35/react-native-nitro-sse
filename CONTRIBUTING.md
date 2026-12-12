@@ -113,13 +113,13 @@ Our pre-commit hooks verify that your commit message matches this format when co
 
 ### Publishing to npm
 
-We use [release-it](https://github.com/release-it/release-it) to make it easier to publish new versions. It handles common tasks like bumping version based on semver, creating tags and releases etc.
+Publishing is automated by GitHub Actions (`.github/workflows/publish.yml`). To release a new version:
 
-To publish new versions, run the following:
+1. Bump `version` in `package.json` manually (stable versions merge to `main`; `beta`/`alpha` versions merge to `beta`).
+2. Add a matching `## <version>` entry at the top of `CHANGELOG.md`; it becomes the GitHub Release notes.
+3. Merge to the release branch. Once CI passes, the workflow publishes to npm (with provenance) and creates the `v<version>` GitHub Release if that version is not published yet.
 
-```sh
-yarn release
-```
+Do not publish from your machine.
 
 
 ### Scripts
