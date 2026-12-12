@@ -2335,3 +2335,58 @@ describe('NitroSseModule Unit Tests', () => {
     });
   });
 });
+
+describe('Last-Event-ID session semantics', () => {
+  const makeFakeDriver = () => ({
+    setup: jest.fn(),
+    start: jest.fn(),
+    stop: jest.fn(),
+    restart: jest.fn(),
+    flush: jest.fn(),
+    isConnected: jest.fn(() => false),
+    getStats: jest.fn(),
+    getState: jest.fn(() => 'idle'),
+    updateHeaders: jest.fn(),
+    setLastProcessedId: jest.fn(),
+    injectMockEvent: jest.fn(),
+    dispose: jest.fn(),
+  });
+
+  let fakeDriver: ReturnType<typeof makeFakeDriver>;
+  let client: any;
+
+  beforeEach(() => {
+    const { NitroSseClient } = require('../NitroSseClient');
+    fakeDriver = makeFakeDriver();
+    client = NitroSseClient.fromDriver(fakeDriver);
+  });
+
+  afterEach(() => {
+    client.dispose();
+  });
+
+  test('setLastProcessedId before setup() is re-applied after driver setup', () => {
+    client.setLastProcessedId('pre-1');
+    client.setup({ url: TEST_URL });
+    const setupOrder = fakeDriver.setup.mock.invocationCallOrder[0]!;
+    const lastCall = fakeDriver.setLastProcessedId.mock.calls.at(-1);
+    const lastOrder =
+      fakeDriver.setLastProcessedId.mock.invocationCallOrder.at(-1)!;
+    expect(lastCall).toEqual(['pre-1']);
+    expect(lastOrder).toBeGreaterThan(setupOrder);
+  });
+
+  test('pending Last-Event-ID is applied only once', () => {
+    client.setLastProcessedId('pre-1');
+    client.setup({ url: TEST_URL });
+    fakeDriver.setLastProcessedId.mockClear();
+    client.setup({ url: TEST_URL });
+    expect(fakeDriver.setLastProcessedId).not.toHaveBeenCalled();
+  });
+
+  test('setLastProcessedId after setup() is not deferred', () => {
+    client.setup({ url: TEST_URL });
+    client.setLastProcessedId('post-1');
+    expect(fakeDriver.setLastProcessedId).toHaveBeenCalledWith('post-1');
+  });
+});
