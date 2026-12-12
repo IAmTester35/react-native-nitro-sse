@@ -885,6 +885,47 @@ class NitroSseCoordinatorTests: XCTestCase {
         sse.stop()
     }
 
+    func testRestartResetsAuthRetryCounter() {
+        let dispatcher = MockSseDispatcher()
+        let sse = NitroSse(dispatcher: dispatcher)
+        let config = createMockConfig(maxReconnectAttempts: 10).copyWith(maxAuthRetries: 1)
+
+        let interceptor = { () -> Promise<Promise<Dictionary<String, String>>> in
+            return Promise<Promise<Dictionary<String, String>>>.async {
+                return Promise<Dictionary<String, String>>.async {
+                    return ["Authorization": "Bearer token"]
+                }
+            }
+        }
+
+        try! sse.setup(config: config, onEvent: { _ in }, onBeforeRequest: interceptor)
+        dispatcher.executeAllPendingBlocks()
+        try! sse.start()
+        Thread.sleep(forTimeInterval: 0.05)
+        dispatcher.executeAllPendingBlocks()
+
+        let error = NSError(domain: "NSURLErrorDomain", code: 401, userInfo: nil)
+
+        // Exhaust maxAuthRetries = 1: retry once, then fail.
+        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(try! sse.getState(), .reconnecting)
+        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(try! sse.getState(), .failed)
+
+        // restart() is an explicit user action and must grant a fresh auth retry budget.
+        sse.restart()
+        Thread.sleep(forTimeInterval: 0.05)
+        dispatcher.executeAllPendingBlocks()
+
+        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(try! sse.getState(), .reconnecting)
+
+        sse.stop()
+    }
+
     func testCoordinatorCapturesBoundedErrorBodyOnFatalError() {
         let dispatcher = MockSseDispatcher()
         let sse = NitroSse(dispatcher: dispatcher)

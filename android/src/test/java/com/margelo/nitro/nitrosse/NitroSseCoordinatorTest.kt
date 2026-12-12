@@ -939,6 +939,26 @@ class NitroSseCoordinatorTest {
     }
 
     @Test
+    fun testRestartResetsAuthRetryCounter() {
+        val sse = NitroSse(dispatcher)
+        sse.setup(createMockConfig().copy(maxAuthRetries = 1.0)) { _ -> }
+        detachRealNetwork(sse)
+        drainLoopers()
+
+        val authErrorsField = NitroSse::class.java.getDeclaredField("consecutiveAuthErrors").apply { isAccessible = true }
+        val consecutiveAuth = authErrorsField.get(sse) as java.util.concurrent.atomic.AtomicInteger
+        // Simulate a session that has exhausted its auth retry budget.
+        consecutiveAuth.set(2)
+
+        // restart() is an explicit user action and must grant a fresh auth retry budget (parity with Web and start()).
+        sse.restart()
+        assertEquals("restart() must reset consecutiveAuthErrors", 0, consecutiveAuth.get())
+
+        sse.stop()
+        drainLoopers()
+    }
+
+    @Test
     fun testStopCancelsSocketImmediatelyEvenWhenDispatcherQueued() {
         val sse = NitroSse(dispatcher)
         val config = createMockConfig()

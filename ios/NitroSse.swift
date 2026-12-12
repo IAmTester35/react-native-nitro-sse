@@ -246,7 +246,8 @@ class NitroSse: HybridNitroSseSpec {
             guard self.config != nil else { return }
             self.stopInternal(emitClosed: false)
             self.isRunning = true
-            self.startConnectionAttempt(state: .reconnecting, resetRetryState: false)
+            // An explicit restart grants a fresh retry budget (auth counter + backoff), matching start() and Web.
+            self.startConnectionAttempt(state: .reconnecting, resetRetryState: true)
         }
         if dispatcher.isCurrentDispatcher() {
             task()

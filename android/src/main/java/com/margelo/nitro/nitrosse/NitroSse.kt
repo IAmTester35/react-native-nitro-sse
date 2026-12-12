@@ -782,6 +782,8 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         // A subsequent stop()/dispose() bumps the version and thereby invalidates this queued restart, instead of
         // the restart task resurrecting a stream the caller has already stopped.
         isRunning.set(true)
+        // An explicit restart grants a fresh auth retry budget, matching start() (beginConnectionCycle) and Web.
+        consecutiveAuthErrors.set(0)
         val version = connectionAttemptVersion.incrementAndGet()
         // Detach the current socket immediately so its late callbacks are rejected as stale (requestId cleared).
         clearActiveRequestAndReportEnd()
