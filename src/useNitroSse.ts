@@ -291,6 +291,9 @@ export function useNitroSse<
         clientInstance.setup(config);
 
         clientInstance.addEventListener<TMessage>('message', (e) => {
+          // NOTE: onMessage receives every message event, including named ones that are also routed to
+          // events[name] below — mirrors NitroSseClient's dual dispatch (deviates from WHATWG EventSource).
+          // TODO(breaking-change): Route named events to events[name] only, together with NitroSseClient.
           try {
             callbacksRef.current.onMessage?.(e);
           } catch (err) {

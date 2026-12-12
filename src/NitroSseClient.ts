@@ -628,6 +628,12 @@ export class NitroSseClient implements SseClient {
           this._unhandledErrorReporter.report('[NitroSse]', event);
         }
       }
+      // NOTE: Deviates from WHATWG EventSource. A named event (`event: <name>`) is emitted to BOTH
+      // 'message' and '<name>' listeners; the spec dispatches it to '<name>' only. Server event names
+      // also share the namespace with lifecycle events ('open', 'error', 'close', 'heartbeat', 'state'),
+      // so e.g. `event: error` reaches 'error' listeners with `type: 'message'`.
+      // TODO(breaking-change): Dispatch named events to their own listeners only and isolate lifecycle
+      // names. Must ship together with the matching change in useNitroSse (onMessage + events).
       if (event.type) {
         this._emit(event.type, event);
       }

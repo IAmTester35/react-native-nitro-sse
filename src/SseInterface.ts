@@ -164,7 +164,10 @@ export interface SseMockEvent {
   parsedData?: AnyMap;
   /** The event ID, if provided. */
   id?: string;
-  /** The event name, if provided (internal 'event' field in SSE). */
+  /**
+   * The event name, if provided (internal 'event' field in SSE).
+   * Named events are delivered to both 'message' listeners and listeners registered for this name; check this field in 'message' handlers to avoid handling an event twice.
+   */
   event?: string;
   /** System message or error description. */
   message?: string;
@@ -229,7 +232,10 @@ export interface SseEvent<TData = AnyMap> {
   parsedData?: TData;
   /** The event ID, if provided. */
   id?: string;
-  /** The event name, if provided (internal 'event' field in SSE). */
+  /**
+   * The event name, if provided (internal 'event' field in SSE).
+   * Named events are delivered to both 'message' listeners and listeners registered for this name; check this field in 'message' handlers to avoid handling an event twice.
+   */
   event?: string;
   /** System message or error description. */
   message?: string;
@@ -335,6 +341,7 @@ export interface SseClient {
   /**
    * Register a listener for a specific event type ('message', 'open', etc.)
    * or a custom SSE event name (from the 'event:' field).
+   * Server event names share the namespace with lifecycle types ('open', 'error', 'close', 'heartbeat', 'state'); use event.type to tell them apart.
    */
   addEventListener<TData = AnyMap>(
     type: string,
