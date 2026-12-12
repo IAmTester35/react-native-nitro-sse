@@ -4,13 +4,13 @@
 
 ### Fixed
 
-- **Last-Event-ID isolation**: `setup()` now starts a new session on iOS, Android, and Web. The id from the previous session is no longer sent, and a `Last-Event-ID` header in the new config (first case-insensitive match; empty means none) is applied. Previously it was ignored when an id already existed. An id set via `setLastProcessedId()` before the first `setup()` is preserved. `start()`, `stop()`, `restart()`, and reconnects keep the current id. To keep the resume position when rotating tokens, use `updateHeaders()` / `onBeforeRequest` instead of calling `setup()` again.
-- **Auth retry counter on `restart()` (iOS/Android)**: `restart()` now resets the `maxAuthRetries` counter, matching `start()` and Web. Previously, after the auth retry limit was exhausted, a native `restart()` failed again on the first 401/403 without retrying.
+- **Last-Event-ID**: `setup()` now starts a fresh session — the previous id is no longer sent, and a `Last-Event-ID` header in the new config is applied. `start()`, `stop()`, `restart()`, and reconnects keep the current id. To rotate tokens without losing the resume position, use `updateHeaders()` / `onBeforeRequest`.
+- **Auth Retry (iOS/Android)**: `restart()` now resets the `maxAuthRetries` counter, matching `start()` and Web.
+- **Hook State**: A server `event: state` no longer resets `useNitroSse`'s `state` to `idle` or calls `onStateChange`. It is still delivered to `onMessage` and `events.state`.
 
 ### Documentation
 
-- Added README sections "Connection Lifecycle & Recovery" (`failed` is terminal and is recovered with `start()`, `maxAuthRetries` counter semantics, `readTimeoutMs` guidance), "Last-Event-ID", and "Differences from WHATWG EventSource", with matching JSDoc.
-- Clarified that named events are dispatched to both `message` and named listeners, and that lifecycle event names share the listener namespace.
+- Documented connection recovery, `maxAuthRetries`, `readTimeoutMs`, Last-Event-ID, named-event dispatch, and differences from WHATWG EventSource.
 
 ## 3.3.0
 
