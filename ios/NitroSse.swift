@@ -116,11 +116,12 @@ class NitroSse: HybridNitroSseSpec {
             self.config = config
             self.requestInterceptor = onBeforeRequest
             self.metrics.resetSessionByteCounters()
-            if self.lastProcessedId == nil {
-                self.lastProcessedId = config.headers?.first {
-                    $0.key.caseInsensitiveCompare("Last-Event-Id") == .orderedSame
-                }?.value
-            }
+            // Each setup() starts a new session: seed from the config header (empty -> nil),
+            // never carry over the previous session's id.
+            let headerId = config.headers?.first {
+                $0.key.caseInsensitiveCompare("Last-Event-Id") == .orderedSame
+            }?.value
+            self.lastProcessedId = (headerId?.isEmpty ?? true) ? nil : headerId
 
             self.eventBuffer.configure(
                 batchingIntervalMs: config.batchingIntervalMs ?? 0,

@@ -767,6 +767,47 @@ class NitroSseCoordinatorTests: XCTestCase {
         XCTAssertEqual(try! sse.getStats().totalBytesReceived, 54.0)
     }
 
+    func testSetupAgainClearsLastProcessedId() {
+        let dispatcher = MockSseDispatcher()
+        let sse = NitroSse(dispatcher: dispatcher)
+
+        try! sse.setup(config: createMockConfig()) { _ in }
+        dispatcher.executeAllPendingBlocks()
+        sse.setLastProcessedId(id: "org-a-42")
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(sse.lastProcessedId, "org-a-42")
+
+        try! sse.setup(config: createMockConfig()) { _ in }
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertNil(sse.lastProcessedId)
+    }
+
+    func testSetupAgainAdoptsLastEventIdHeader() {
+        let dispatcher = MockSseDispatcher()
+        let sse = NitroSse(dispatcher: dispatcher)
+
+        try! sse.setup(config: createMockConfig().copyWith(headers: ["Last-Event-ID": "a-1"])) { _ in }
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(sse.lastProcessedId, "a-1")
+
+        try! sse.setup(config: createMockConfig().copyWith(headers: ["last-event-id": "b-7"])) { _ in }
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(sse.lastProcessedId, "b-7")
+    }
+
+    func testSetupWithEmptyLastEventIdHeaderClearsId() {
+        let dispatcher = MockSseDispatcher()
+        let sse = NitroSse(dispatcher: dispatcher)
+
+        try! sse.setup(config: createMockConfig().copyWith(headers: ["Last-Event-ID": "a-1"])) { _ in }
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(sse.lastProcessedId, "a-1")
+
+        try! sse.setup(config: createMockConfig().copyWith(headers: ["Last-Event-ID": ""])) { _ in }
+        dispatcher.executeAllPendingBlocks()
+        XCTAssertNil(sse.lastProcessedId)
+    }
+
     func testEmptyIdResetsLastProcessedId() {
         let dispatcher = MockSseDispatcher()
         let sse = NitroSse(dispatcher: dispatcher)
