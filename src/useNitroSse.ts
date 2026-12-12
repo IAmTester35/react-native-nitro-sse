@@ -57,13 +57,19 @@ export interface UseNitroSseReturn {
   start: () => void;
   /** Stop the stream manually */
   stop: () => void;
-  /** Restart the stream manually (stop + start) */
+  /**
+   * Reconnect with a fresh handshake. Resets the auth retry counter; usable to recover from `failed`.
+   */
   restart: () => void;
   /** Force flush buffered events to JS */
   flush: () => void;
   /** Update request headers */
   updateHeaders: (headers: Record<string, string>) => void;
-  /** Set last processed event ID */
+  /**
+   * Set the `Last-Event-ID` sent on subsequent reconnects. Only applies once `isReady` is true
+   * (before that it only logs a warning). The id is lost when the client is re-created (config change
+   * or removed header key); to resume on mount, pass `headers: { 'Last-Event-ID': savedId }`.
+   */
   setLastProcessedId: (id: string) => void;
   /** Get connection statistics */
   getStats: () => SseStats | undefined;
