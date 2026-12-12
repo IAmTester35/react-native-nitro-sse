@@ -94,6 +94,17 @@ export class NativeDriver implements SseDriver {
   }
 }
 
+/** Value of the first `Last-Event-ID` header (case-insensitive key match); an empty value yields `undefined`. */
+export function findLastEventIdHeader(
+  headers?: Record<string, string>
+): string | undefined {
+  if (!headers) return undefined;
+  const entry = Object.entries(headers).find(
+    ([k]) => k.toLowerCase() === 'last-event-id'
+  );
+  return entry && entry[1] !== '' ? entry[1] : undefined;
+}
+
 /**
  * Driver simulating the entire SSE stream in JavaScript without native networking.
  */
@@ -115,6 +126,7 @@ export class MockReplaceDriver implements SseDriver {
     config: SseConfig,
     _onBeforeRequest?: () => Promise<Record<string, string>>
   ): void {
+    this._lastProcessedId = findLastEventIdHeader(config.headers);
     if (config.headers) {
       this._headers = { ...this._headers, ...config.headers };
     }

@@ -575,6 +575,63 @@ describe('FetchSseDriver', () => {
     );
   });
 
+  describe('Last-Event-ID across setup()', () => {
+    const mockOk = () => {
+      globalThis.fetch = jest.fn().mockImplementation(() =>
+        Promise.resolve({
+          status: 200,
+          headers: new Headers({ 'Content-Type': 'text/event-stream' }),
+          body: createMockStream([]),
+        })
+      );
+    };
+    const firstHeaders = () =>
+      (globalThis.fetch as jest.Mock).mock.calls[0][1].headers;
+
+    test('setup() again clears Last-Event-ID from the previous session', () => {
+      driver.setup({ url: TEST_URL });
+      driver.setLastProcessedId('org-a-42');
+      driver.setup({ url: 'https://other.example.com/sse' });
+      mockOk();
+      driver.start();
+      expect(firstHeaders()['Last-Event-ID']).toBeUndefined();
+    });
+
+    test('setup() again adopts Last-Event-ID header from the new config', () => {
+      driver.setup({ url: TEST_URL, headers: { 'Last-Event-ID': 'a-1' } });
+      driver.setup({ url: TEST_URL, headers: { 'last-event-id': 'b-7' } });
+      mockOk();
+      driver.start();
+      expect(firstHeaders()['Last-Event-ID']).toBe('b-7');
+    });
+
+    test('setup() with empty Last-Event-ID header sends no Last-Event-ID', () => {
+      driver.setup({ url: TEST_URL, headers: { 'Last-Event-ID': 'a-1' } });
+      driver.setup({ url: TEST_URL, headers: { 'Last-Event-ID': '' } });
+      mockOk();
+      driver.start();
+      expect(firstHeaders()['Last-Event-ID']).toBeUndefined();
+    });
+
+    test('restart() keeps the current Last-Event-ID', async () => {
+      driver.setup({ url: TEST_URL });
+      driver.setLastProcessedId('k-1');
+      mockOk();
+      driver.start();
+      driver.restart();
+      for (let i = 0; i < 10; i++) {
+        await Promise.resolve();
+      }
+      jest.advanceTimersByTime(2000);
+      for (let i = 0; i < 10; i++) {
+        await Promise.resolve();
+      }
+      const calls = (globalThis.fetch as jest.Mock).mock.calls;
+      expect(calls.length).toBeGreaterThanOrEqual(2);
+      expect(calls[calls.length - 1][1].headers['Last-Event-ID']).toBe('k-1');
+    });
+  });
+
   test('pauses on offline event, clears timers, and reconnects on online event', async () => {
     const listeners: Record<string, () => void> = {};
     const origAdd = (globalThis as any).window?.addEventListener;
