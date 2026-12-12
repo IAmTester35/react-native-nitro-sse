@@ -70,7 +70,9 @@ class SseReconnectStrategy {
             backoffCounter++
             base
         } else {
-            retryIntervalMs
+            // Cap server `retry:` so a hostile or misconfigured server cannot freeze reconnects, or overflow
+            // Handler.postDelayed into an instant reconnect loop (parity with Web).
+            min(retryIntervalMs, maxRetryIntervalMs)
         }
 
         // Apply randomized jitter factor to decorrelate client reconnection requests

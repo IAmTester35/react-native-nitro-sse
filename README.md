@@ -200,7 +200,7 @@ sse.start();
 | `connectionTimeoutMs`  | `number`                                | `15000`  | Socket connection timeout in ms.                                                                                                                      |
 | `readTimeoutMs`        | `number`                                | `300000` | Inactivity timeout in ms before reconnecting. Set to 2–3× the server heartbeat interval; see [Connection Lifecycle](#connection-lifecycle--recovery). |
 | `retryIntervalMs`      | `number`                                | `1000`   | Base reconnect delay in ms. All platforms enforce a `1000ms` minimum effective floor (including server `retry:` directives).                          |
-| `maxRetryIntervalMs`   | `number`                                | `30000`  | Maximum exponential backoff delay in ms.                                                                                                              |
+| `maxRetryIntervalMs`   | `number`                                | `30000`  | Maximum reconnect delay in ms before jitter; also caps server `retry:` and `Retry-After`.                                                             |
 | `jitterFactor`         | `number`                                | `0.5`    | Jitter factor applied to reconnect delay (`0.0` to `1.0`).                                                                                            |
 | `maxReconnectAttempts` | `number`                                | `-1`     | Max reconnect retries (`-1` = infinite, `0` = disabled).                                                                                              |
 | `maxAuthRetries`       | `number`                                | `3`      | Max consecutive 401/403 retries with `onBeforeRequest`; see [semantics](#maxauthretries-semantics).                                                   |
@@ -292,7 +292,7 @@ sse.addEventListener('error', (event) => {
 - `maxAuthRetries` exceeded, or `maxReconnectAttempts` exceeded.
 - A parser limit exceeded.
 
-**Retried automatically:** network errors, timeouts, `408`, `429` and `5xx`. For `429` and `503`, a `Retry-After` header is honored, capped by `maxRetryIntervalMs`.
+**Retried automatically:** network errors, timeouts, `408`, `429` and `5xx`. For `429` and `503`, a `Retry-After` header is honored. Both `Retry-After` and the server's `retry:` field are capped by `maxRetryIntervalMs` (before jitter), so a server cannot postpone reconnects indefinitely.
 
 ```tsx
 const { state, start } = useNitroSse({ url, onBeforeRequest });

@@ -901,6 +901,25 @@ describe('FetchSseDriver', () => {
     expect(stats.lastReconnectDelayMs).toBeGreaterThanOrEqual(1000);
   });
 
+  test.each([['120000'], ['9223372036854775807']])(
+    'caps server retry: %s by maxRetryIntervalMs on clean close',
+    async (retry) => {
+      driver.setup({ url: TEST_URL, jitterFactor: 0 });
+      globalThis.fetch = jest.fn().mockResolvedValue({
+        status: 200,
+        headers: new Headers({ 'Content-Type': 'text/event-stream' }),
+        body: createMockStream([`retry: ${retry}\ndata: hi\n\n`]),
+      });
+
+      driver.start();
+      for (let i = 0; i < 15; i++) {
+        await Promise.resolve();
+      }
+
+      expect(driver.getStats().lastReconnectDelayMs).toBe(30000);
+    }
+  );
+
   test('parses RFC 1123 HTTP-Date in Retry-After header on HTTP 429', async () => {
     const config: SseConfig = {
       url: TEST_URL,

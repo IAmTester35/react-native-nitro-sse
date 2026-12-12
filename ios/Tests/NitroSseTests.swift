@@ -34,6 +34,33 @@ class NitroSseTests: XCTestCase {
         XCTAssertLessThanOrEqual(delayNonError, 1.5)
     }
 
+    /// A hostile or misconfigured server must not be able to freeze reconnects with a huge `retry:` (parity with Web).
+    func testServerRetryIsCappedByMaxRetryIntervalOnCleanClose() {
+        let strategy = SseReconnectStrategy()
+        strategy.configure(retryIntervalMs: 1000, maxRetryIntervalMs: 30000, jitterFactor: 0, maxReconnectAttempts: nil)
+
+        strategy.updateRetryInterval(120_000)
+        XCTAssertEqual(strategy.nextDelay(isError: false), 30.0)
+
+        strategy.updateRetryInterval(9_223_372_036_854_775_807) // Int64.max, accepted by the parser
+        XCTAssertEqual(strategy.nextDelay(isError: false), 30.0)
+
+        // Values below the cap are still honored.
+        strategy.updateRetryInterval(5_000)
+        XCTAssertEqual(strategy.nextDelay(isError: false), 5.0)
+    }
+
+    func testServerRetryCapAppliesBeforeJitter() {
+        let strategy = SseReconnectStrategy()
+        strategy.configure(retryIntervalMs: 1000, maxRetryIntervalMs: 30000, jitterFactor: 0.5, maxReconnectAttempts: nil)
+        strategy.updateRetryInterval(9_000_000_000_000_000_000)
+        for _ in 0..<50 {
+            let delay = strategy.nextDelay(isError: false)
+            XCTAssertGreaterThanOrEqual(delay, 15.0)
+            XCTAssertLessThanOrEqual(delay, 45.0)
+        }
+    }
+
     func testMaxReconnectAttemptsStop() {
         let strategy = SseReconnectStrategy()
         strategy.configure(

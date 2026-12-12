@@ -96,7 +96,8 @@ export interface SseConfig {
    */
   retryIntervalMs?: number;
   /**
-   * Maximum delay (in ms) for reconnection attempts.
+   * Maximum delay (in ms) for reconnection attempts, applied before jitter. Also caps the server's
+   * `retry:` field and HTTP `Retry-After`, so a server cannot postpone reconnects indefinitely.
    * @default 30000
    */
   maxRetryIntervalMs?: number;
