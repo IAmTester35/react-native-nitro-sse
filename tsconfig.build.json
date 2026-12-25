@@ -4,5 +4,5 @@
     "sourceMap": false,
     "declarationMap": false
   },
-  "exclude": ["example", "lib"]
+  "exclude": ["example", "lib", "src/__tests__"]
 }

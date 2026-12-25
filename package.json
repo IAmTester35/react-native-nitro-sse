@@ -116,6 +116,14 @@
     "react-native": "*",
     "react-native-nitro-modules": ">=0.37.2"
   },
+  "peerDependenciesMeta": {
+    "react-native": {
+      "optional": true
+    },
+    "react-native-nitro-modules": {
+      "optional": true
+    }
+  },
   "workspaces": [
     "example"
   ],
@@ -134,7 +142,8 @@
       [
         "module",
         {
-          "esm": true
+          "esm": true,
+          "sourceMaps": false
         }
       ],
       [
