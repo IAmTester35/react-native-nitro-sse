@@ -95,7 +95,8 @@ internal class RealSseEventSource(
     private val client: OkHttpClient,
     private val request: Request,
     private val delegate: SseConnectionDelegate,
-    private val requestId: String
+    private val requestId: String,
+    private val initialLastEventId: String? = null
 ) : SseEventSource, Callback {
     private var call: Call? = null
     @Volatile
@@ -194,7 +195,7 @@ internal class RealSseEventSource(
                     return read
                 }
             }
-            val reader = SseEventReader(decompressedSource.buffer())
+            val reader = SseEventReader(decompressedSource.buffer(), initialLastEventId)
             val callback = createReaderCallback()
 
             while (!isCancelled && reader.processNextEvent(callback)) {
@@ -248,8 +249,13 @@ internal class RealSseEventSource(
  */
 class SseConnectionHandler(private val delegate: SseConnectionDelegate) {
 
-    fun createEventSource(client: OkHttpClient, request: Request, requestId: String): SseEventSource {
-        val eventSource = RealSseEventSource(client, request, delegate, requestId)
+    fun createEventSource(
+        client: OkHttpClient,
+        request: Request,
+        requestId: String,
+        initialLastEventId: String? = null
+    ): SseEventSource {
+        val eventSource = RealSseEventSource(client, request, delegate, requestId, initialLastEventId)
         eventSource.connect()
         return eventSource
     }

@@ -44,7 +44,10 @@ private fun parseFieldPair(line: String): Pair<String, String> {
  * Sequential line-by-line SSE parser complying with WHATWG Server-Sent Events specification.
  * Ensures strict chronological ordering between data messages, comments, and directives.
  */
-internal class SseEventReader(private val source: BufferedSource) {
+internal class SseEventReader(
+    private val source: BufferedSource,
+    initialLastEventId: String? = null
+) {
     interface Callback {
         fun onEvent(id: String?, type: String?, data: String)
         fun onComment(comment: String)
@@ -56,7 +59,7 @@ internal class SseEventReader(private val source: BufferedSource) {
     private val dataBuffer = StringBuilder()
     private var hasData = false
     private var eventType: String? = null
-    private var lastEventId: String? = null
+    private var lastEventId: String? = initialLastEventId?.takeIf { it.isNotEmpty() }
     private var lastEventIdBuffer: String? = null
     private var idUpdatedInCurrentEvent = false
     private var isAtStreamStart = true

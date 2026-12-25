@@ -2893,4 +2893,67 @@ class NitroSseCoordinatorTest {
         assertEquals(listOf(null), harness.errors.map { it.statusCode })
         harness.finish()
     }
+
+    @Test
+    fun `SseEventReader preserves initialLastEventId for events without id field`() {
+        val buffer = okio.Buffer().writeUtf8("data: resumed\n\n")
+        val reader = SseEventReader(buffer, initialLastEventId = "42")
+        val received = mutableListOf<Pair<String?, String>>()
+        val callback = object : SseEventReader.Callback {
+            override fun onEvent(id: String?, type: String?, data: String) {
+                received.add(id to data)
+            }
+            override fun onComment(comment: String) {}
+            override fun onRetryChange(retryMs: Long) {}
+        }
+
+        assertTrue(reader.processNextEvent(callback))
+        assertEquals(listOf("42" to "resumed"), received)
+    }
+
+    @Test
+    fun `setLastProcessedId with empty string clears lastProcessedId`() {
+        val sse = NitroSse(dispatcher)
+        sse.setup(createMockConfig().copy(headers = mapOf("Last-Event-ID" to "42"))) { _ -> }
+        detachRealNetwork(sse)
+        drainLoopers()
+
+        val lastIdField = NitroSse::class.java.getDeclaredField("lastProcessedId").apply { isAccessible = true }
+        assertEquals("42", lastIdField.get(sse))
+
+        sse.setLastProcessedId("")
+        assertNull(lastIdField.get(sse))
+        sse.dispose()
+    }
+
+    @Test
+    fun `start while reconnecting clears active requestId before connectWithFreshBackoff`() {
+        val sse = NitroSse(dispatcher)
+        sse.setup(createMockConfig().copy(retryIntervalMs = 1000.0, jitterFactor = 0.0)) { _ -> }
+        detachRealNetwork(sse)
+        drainLoopers()
+        sse.start()
+        drainLoopers()
+
+        val reqIdField = NitroSse::class.java.getDeclaredField("requestId").apply { isAccessible = true }
+        val firstReqId = reqIdField.get(sse) as String
+        sse.connectionDidFail(java.io.IOException("drop"), null, null, firstReqId)
+        drainLoopers()
+        assertEquals(SseState.RECONNECTING, sse.getState())
+
+        // Simulate an in-flight reconnect attempt that already has a requestId
+        dispatcher.advanceTimeBy(1000)
+        drainLoopers()
+        val inFlightReqId = reqIdField.get(sse) as String
+
+        // Retry Now via start(): requestId must be cleared synchronously before dispatcher runs
+        sse.start()
+        assertNull(reqIdField.get(sse))
+
+        // Late failure from the retired in-flight socket must be ignored
+        sse.connectionDidFail(java.io.IOException("stale"), null, null, inFlightReqId)
+        drainLoopers()
+        assertEquals(SseState.CONNECTING, sse.getState())
+        sse.dispose()
+    }
 }

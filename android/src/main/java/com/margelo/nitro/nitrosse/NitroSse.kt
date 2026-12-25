@@ -286,7 +286,7 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
 
     override fun setLastProcessedId(id: String) {
         synchronized(this) {
-            this.lastProcessedId = id
+            this.lastProcessedId = id.ifEmpty { null }
         }
     }
 
@@ -374,6 +374,7 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
     private fun beginConnectionCycle() {
         consecutiveAuthErrors.set(0)
         val version = connectionAttemptVersion.incrementAndGet()
+        clearActiveRequestAndReportEnd()
         updateState(SseState.CONNECTING)
         sseDispatcher?.post { connectWithFreshBackoff(version) }
     }
@@ -539,7 +540,12 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             val request = SseConnectionHandler.buildRequest(currentConfig, currentLastId, newRequestId)
             NetworkInspector.reportRequestStart(newRequestId, request)
 
-            val newEventSource = connectionHandler.createEventSource(safeClient, request, newRequestId)
+            val newEventSource = connectionHandler.createEventSource(
+                safeClient,
+                request,
+                newRequestId,
+                currentLastId
+            )
             synchronized(this) {
                 // Ensure socket is cancelled if stop() or dispose() raced with socket initialization
                 if (!isRunning.get() || version != connectionAttemptVersion.get()) {
