@@ -1520,7 +1520,7 @@ describe('FetchSseDriver', () => {
 
     // Restart simulates reconnecting
     driver.restart();
-    expect(driver.getState()).toBe('connecting');
+    expect(driver.getState()).toBe('reconnecting');
     await Promise.resolve();
     expect(driver.getStats().reconnectCount).toBe(1);
   });
@@ -2493,7 +2493,6 @@ describe('FetchSseDriver', () => {
         'state:connecting',
         'error(auth_error)',
         'state:reconnecting(auth_error)',
-        'state:connecting',
         'error(auth_limit)',
         'state:failed(auth_limit)',
       ]);
@@ -2505,7 +2504,7 @@ describe('FetchSseDriver', () => {
       dispatchedEvents.length = 0;
       driver.restart();
 
-      expect(trace()).toEqual(['state:reconnecting', 'state:connecting']);
+      expect(trace()).toEqual(['state:reconnecting']);
     });
 
     test('reason follows the latest failure while reconnecting', async () => {
@@ -2519,7 +2518,6 @@ describe('FetchSseDriver', () => {
         'state:connecting',
         'error(http_error)',
         'state:reconnecting(http_error)',
-        'state:connecting',
         'error(network_error)',
         'state:reconnecting(network_error)',
       ]);
@@ -2539,13 +2537,12 @@ describe('FetchSseDriver', () => {
         'state:connecting',
         'error(http_error)',
         'state:reconnecting(http_error)',
-        'state:connecting',
         'error(interceptor_error)',
         'state:reconnecting(interceptor_error)',
       ]);
     });
 
-    test('repeated failures with the same reason report connecting and reconnecting on every attempt', async () => {
+    test('repeated failures with the same reason do not repeat reconnecting', async () => {
       globalThis.fetch = jest.fn().mockRejectedValue(new Error('reset'));
       await start();
       jest.advanceTimersByTime(1000);
@@ -2555,9 +2552,7 @@ describe('FetchSseDriver', () => {
         'state:connecting',
         'error(network_error)',
         'state:reconnecting(network_error)',
-        'state:connecting',
         'error(network_error)',
-        'state:reconnecting(network_error)',
       ]);
     });
 
@@ -2574,7 +2569,6 @@ describe('FetchSseDriver', () => {
       driver.restart();
       await flushMicrotasks();
       expect(trace()).toEqual([
-        'state:connecting',
         'error(network_error)',
         'state:reconnecting(network_error)',
       ]);
@@ -2604,7 +2598,6 @@ describe('FetchSseDriver', () => {
         'state:connecting',
         'error(interceptor_error)',
         'state:reconnecting(interceptor_error)',
-        'state:connecting',
         'error(auth_limit)',
         'state:failed(auth_limit)',
       ]);
@@ -2728,7 +2721,6 @@ describe('FetchSseDriver', () => {
       jest.advanceTimersByTime(1000);
       await flushMicrotasks();
       expect(trace()).toEqual([
-        'state:connecting',
         'state:open',
         'open',
         'error(network_error)',
@@ -2848,7 +2840,6 @@ describe('FetchSseDriver', () => {
         'error(http_error)',
         'state:failed(http_error)',
         'state:reconnecting',
-        'state:connecting',
         'state:open',
         'open',
       ]);
@@ -2926,7 +2917,6 @@ describe('FetchSseDriver', () => {
         'state:connecting',
         'error(http_error)',
         'state:reconnecting(http_error)',
-        'state:connecting',
         'state:open',
         'open',
       ]);
@@ -3055,10 +3045,9 @@ describe('FetchSseDriver', () => {
         windowListeners.offline?.();
         await advance(LATENCY_MS);
 
-        expect(trace().slice(-5)).toEqual([
+        expect(trace().slice(-4)).toEqual([
           'state:paused',
           'state:reconnecting',
-          'state:connecting',
           'state:open',
           'open',
         ]);
@@ -3098,7 +3087,7 @@ describe('FetchSseDriver', () => {
       ],
       [
         'is restarted before it settles',
-        ['closed', 'reconnecting'],
+        ['connecting', 'reconnecting'],
         TEST_URL,
         undefined,
       ],
@@ -3115,13 +3104,16 @@ describe('FetchSseDriver', () => {
             }
             if (restarts < LIMIT) {
               restarts++;
-              driver.restart();
+              if (event.state === 'reconnecting') {
+                driver.start();
+              } else {
+                driver.restart();
+              }
             }
           },
           { url },
           onBeforeRequest
         );
-        if (restartOn.includes('closed')) driver.stop();
         await flushMicrotasks(20000);
 
         // No timer has fired yet: without a pause the listener would have reached LIMIT by now.
@@ -3137,6 +3129,43 @@ describe('FetchSseDriver', () => {
         restarts = LIMIT;
       }
     );
+
+    test('setLastProcessedId("") clears the ID instead of emitting empty string on messages', async () => {
+      mockResponse(200, SSE_HEADERS, () => createMockStream(['data: hi\n\n']));
+      driver.setup({ url: TEST_URL, headers: { 'Last-Event-ID': '42' } });
+      driver.setLastProcessedId('');
+      driver.start();
+      await flushMicrotasks();
+
+      const msg = dispatchedEvents.find((e) => e.type === 'message');
+      expect(msg?.type === 'message' && msg.id).toBeUndefined();
+      expect(msg ? 'id' in msg : true).toBe(false);
+    });
+
+    test('setLastProcessedId() does not leak into messages of the currently open stream', async () => {
+      let pushChunk: ((chunk: string) => void) | undefined;
+      mockResponse(
+        200,
+        SSE_HEADERS,
+        () =>
+          new ReadableStream<Uint8Array>({
+            start: (controller) => {
+              pushChunk = (chunk: string) =>
+                controller.enqueue(new TextEncoder().encode(chunk));
+            },
+          })
+      );
+      driver.setup({ url: TEST_URL });
+      driver.start();
+      await flushMicrotasks();
+
+      driver.setLastProcessedId('99');
+      pushChunk?.('data: hello\n\n');
+      await flushMicrotasks();
+
+      const msg = dispatchedEvents.find((e) => e.type === 'message');
+      expect(msg?.type === 'message' && msg.id).toBeUndefined();
+    });
   });
 
   describe('statusCode', () => {

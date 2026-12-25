@@ -242,6 +242,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
   private _dispatchEvents: (events: SseEvent[]) => void;
 
   private _state: SseState = 'idle';
+  private _lastEmittedStateReason?: SseEventReason;
   private _isRunning = false;
   private _isReconnecting = false;
   private _lastProcessedId?: string;
@@ -347,8 +348,11 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
         this._reconnectStrategy.reset();
         this._consecutiveAuthErrors = 0;
         this._connectionAttemptVersion++;
-        this._updateState('connecting');
-        this._establishConnection(this._connectionAttemptVersion, this._config);
+        this._establishConnection(
+          this._connectionAttemptVersion,
+          this._config,
+          true
+        );
       }
       return;
     }
@@ -438,7 +442,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
   }
 
   setLastProcessedId(id: string): void {
-    this._lastProcessedId = id;
+    this._lastProcessedId = id.length > 0 ? id : undefined;
   }
 
   dispose(): void {
@@ -464,7 +468,8 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
 
   private async _establishConnection(
     attemptVersion: number,
-    config: SseConfig
+    config: SseConfig,
+    forceConnecting = false
   ): Promise<void> {
     if (this._isStale(attemptVersion)) {
       return;
@@ -477,7 +482,9 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       if (this._isStale(attemptVersion)) return;
     }
 
-    this._updateState('connecting');
+    if (forceConnecting || this._state !== 'reconnecting') {
+      this._updateState('connecting');
+    }
     this._connectionAttempts++;
     const attemptStartTime = Date.now();
     this._timeToFirstByteMs = undefined;
@@ -1318,9 +1325,23 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
 
   /** Queues the `state` event; the caller delivers it once its own transition is complete. */
   private _updateState(newState: SseState, reason?: SseEventReason): void {
-    if (this._state === newState) return;
+    const hasNewReconnectReason =
+      newState === 'reconnecting' &&
+      reason !== undefined &&
+      reason !== this._lastEmittedStateReason;
+    if (this._state === newState && !hasNewReconnectReason) {
+      if (newState === 'reconnecting' && reason === undefined) {
+        this._lastEmittedStateReason = undefined;
+      }
+      return;
+    }
     this._state = newState;
-    this._queueEvent({ type: 'state', state: newState, reason });
+    this._lastEmittedStateReason = reason;
+    this._queueEvent({
+      type: 'state',
+      state: newState,
+      ...(reason !== undefined ? { reason } : {}),
+    });
     this._flushBatch();
   }
 
@@ -1454,8 +1475,8 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     this._pushEvent({
       type: 'message',
       data,
-      id: id ?? this._lastProcessedId,
-      event: type,
+      ...(id !== undefined ? { id } : {}),
+      ...(type !== undefined ? { event: type } : {}),
     });
   }
 
