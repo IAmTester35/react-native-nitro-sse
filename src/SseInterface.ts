@@ -267,13 +267,19 @@ export interface SseLifecycleEventMap {
   state: SseStateEvent;
 }
 
+type TrimWhitespace<S extends string> = S extends ` ${infer R}`
+  ? TrimWhitespace<R>
+  : S extends `${infer R} `
+  ? TrimWhitespace<R>
+  : S;
+
 /**
- * The name of a server event as a listener registers it: any name except the lifecycle names, whose
- * listeners receive lifecycle events instead. A name typed as plain `string` cannot be checked and is
- * accepted.
+ * The name of a server event as a listener registers it: any name except the lifecycle names (even
+ * with surrounding whitespace), whose listeners receive lifecycle events instead. A name typed as
+ * plain `string` cannot be checked and is accepted.
  */
 export type SseServerEventName<K extends string = string> =
-  K extends keyof SseLifecycleEventMap ? never : K;
+  TrimWhitespace<K> extends keyof SseLifecycleEventMap ? never : K;
 
 export type SseDisconnectReason =
   | 'user_stop'

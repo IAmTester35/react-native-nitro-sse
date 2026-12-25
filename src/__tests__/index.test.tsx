@@ -2087,6 +2087,74 @@ describe('Last-Event-ID session semantics', () => {
   });
 });
 
+describe('NitroSseClient dispose re-entrancy & autoParseJSON shape', () => {
+  test('stops notifying remaining listeners in _emit when a listener calls dispose()', () => {
+    const { NitroSseClient } = require('../NitroSseClient');
+    let sink: ((events: any[]) => void) | undefined;
+    const fakeDriver = makeFakeDriver();
+    fakeDriver.setDispatchEvents.mockImplementation((fn: any) => {
+      sink = fn;
+    });
+    const client = new NitroSseClient(fakeDriver, { url: TEST_URL });
+    const secondListener = jest.fn();
+    client.addEventListener('message', () => {
+      client.dispose();
+    });
+    client.addEventListener('message', secondListener);
+
+    sink?.([{ type: 'message', data: 'a' }]);
+
+    expect(secondListener).not.toHaveBeenCalled();
+  });
+
+  test('stops batch dispatch and emits no false unhandled error warning when onBatch calls dispose()', () => {
+    const { NitroSseClient } = require('../NitroSseClient');
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    let sink: ((events: any[]) => void) | undefined;
+    const fakeDriver = makeFakeDriver();
+    fakeDriver.setDispatchEvents.mockImplementation((fn: any) => {
+      sink = fn;
+    });
+    const errorListener = jest.fn();
+    const client = new NitroSseClient(fakeDriver, {
+      url: TEST_URL,
+      onBatch: () => {
+        client.dispose();
+      },
+    });
+    client.addEventListener('error', errorListener);
+
+    sink?.([{ type: 'error', message: 'boom', reason: 'network_error' }]);
+
+    expect(errorListener).not.toHaveBeenCalled();
+    expect(warnSpy).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+
+  test('does not attach a parsedData key when autoParseJSON fails to parse', () => {
+    const { NitroSseClient } = require('../NitroSseClient');
+    let sink: ((events: any[]) => void) | undefined;
+    const fakeDriver = makeFakeDriver();
+    fakeDriver.setDispatchEvents.mockImplementation((fn: any) => {
+      sink = fn;
+    });
+    const client = new NitroSseClient(fakeDriver, {
+      url: TEST_URL,
+      autoParseJSON: true,
+    });
+    let received: any;
+    client.addEventListener('message', (e: any) => {
+      received = e;
+    });
+
+    sink?.([{ type: 'message', data: 'not json' }]);
+
+    expect(received.parsedData).toBeUndefined();
+    expect('parsedData' in received).toBe(false);
+    client.dispose();
+  });
+});
+
 describe('public export surface', () => {
   // Explicit extensions: the Jest preset resolves '../index' to index.native.ts.
   // Literal require() paths keep `jest --findRelatedTests` aware of each entry.

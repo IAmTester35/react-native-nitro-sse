@@ -285,7 +285,13 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
     onBatch,
   });
 
-  const droppedEventWarnerRef = useRef(new WarnOncePerName());
+  const droppedEventWarnerRef = useRef<WarnOncePerName | null>(null);
+  const getDroppedEventWarner = useCallback((): WarnOncePerName => {
+    if (!droppedEventWarnerRef.current) {
+      droppedEventWarnerRef.current = new WarnOncePerName();
+    }
+    return droppedEventWarnerRef.current;
+  }, []);
   const lastSyncedHeadersKeyRef = useRef<string | null>(null);
   const validUrlRef = useRef<string | null>(validUrl);
   const headersKey = safeSerializeConfig(headers);
@@ -342,56 +348,59 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
   }, []);
 
   // Routes each message to onMessage / events[name]; reads the latest handlers on every event
-  const routeMessage = useCallback((e: SseMessageEvent) => {
-    const name = toListenerName(e.event);
-    const isDefault = isDefaultEventName(name);
-    const isLegacy = restConfigRef.current.namedEventDispatch === 'legacy';
+  const routeMessage = useCallback(
+    (e: SseMessageEvent) => {
+      const name = toListenerName(e.event);
+      const isDefault = isDefaultEventName(name);
+      const isLegacy = restConfigRef.current.namedEventDispatch === 'legacy';
 
-    if (isDefault || isLegacy) {
-      try {
-        callbacksRef.current.onMessage?.(e as SseMessageEvent<TMessage>);
-      } catch (err) {
-        logError('[useNitroSse] Unhandled error in onMessage callback:', err);
-      }
-    }
-    if (isDefault) return;
-
-    try {
-      const customEvents = callbacksRef.current.events;
-      // A key written exactly like the server's name wins; otherwise whitespace around it is ignored
-      let handler: unknown;
-      if (customEvents && typeof customEvents === 'object') {
-        const hasKey = Object.prototype.hasOwnProperty;
-        if (e.event !== undefined && hasKey.call(customEvents, e.event)) {
-          handler = customEvents[e.event as keyof TEvents];
-        } else if (name !== undefined && hasKey.call(customEvents, name)) {
-          handler = customEvents[name as keyof TEvents];
+      if (isDefault || isLegacy) {
+        try {
+          callbacksRef.current.onMessage?.(e as SseMessageEvent<TMessage>);
+        } catch (err) {
+          logError('[useNitroSse] Unhandled error in onMessage callback:', err);
         }
       }
-      if (typeof handler === 'function') {
-        (handler as (event: SseMessageEvent) => void)(e);
-      } else if (!isLegacy && !callbacksRef.current.onBatch) {
-        droppedEventWarnerRef.current.warn(
-          name,
-          `[useNitroSse] Event "${name}" has no events handler and was dropped. Since v4 named events are no longer delivered to onMessage: add events: { '${name}': ... } or set namedEventDispatch: 'legacy'.`
-        );
-      } else if (
-        LIFECYCLE_NAMES.has(name) &&
-        !callbacksRef.current.onMessage &&
-        !callbacksRef.current.onBatch
-      ) {
-        droppedEventWarnerRef.current.warn(
-          name,
-          `[useNitroSse] Event "${name}" has no handler and was dropped. The name is reserved for lifecycle events, so since v4 a server event using it does not reach the lifecycle callbacks: add events: { '${name}': ... } or onMessage.`
+      if (isDefault) return;
+
+      try {
+        const customEvents = callbacksRef.current.events;
+        // A key written exactly like the server's name wins; otherwise whitespace around it is ignored
+        let handler: unknown;
+        if (customEvents && typeof customEvents === 'object') {
+          const hasKey = Object.prototype.hasOwnProperty;
+          if (e.event !== undefined && hasKey.call(customEvents, e.event)) {
+            handler = customEvents[e.event as keyof TEvents];
+          } else if (name !== undefined && hasKey.call(customEvents, name)) {
+            handler = customEvents[name as keyof TEvents];
+          }
+        }
+        if (typeof handler === 'function') {
+          (handler as (event: SseMessageEvent) => void)(e);
+        } else if (!isLegacy && !callbacksRef.current.onBatch) {
+          getDroppedEventWarner().warn(
+            name,
+            `[useNitroSse] Event "${name}" has no events handler and was dropped. Since v4 named events are no longer delivered to onMessage: add events: { '${name}': ... } or set namedEventDispatch: 'legacy'.`
+          );
+        } else if (
+          LIFECYCLE_NAMES.has(name) &&
+          !callbacksRef.current.onMessage &&
+          !callbacksRef.current.onBatch
+        ) {
+          getDroppedEventWarner().warn(
+            name,
+            `[useNitroSse] Event "${name}" has no handler and was dropped. The name is reserved for lifecycle events, so since v4 a server event using it does not reach the lifecycle callbacks: add events: { '${name}': ... } or onMessage.`
+          );
+        }
+      } catch (err) {
+        logError(
+          `[useNitroSse] Unhandled error in events['${name}'] callback:`,
+          err
         );
       }
-    } catch (err) {
-      logError(
-        `[useNitroSse] Unhandled error in events['${name}'] callback:`,
-        err
-      );
-    }
-  }, []);
+    },
+    [getDroppedEventWarner]
+  );
 
   const initializeClient = useCallback(
     (url: string): SseClient | null => {
@@ -417,6 +426,7 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
         };
 
         clientInstance = createClient(config);
+        droppedEventWarnerRef.current?.reset();
         clientRef.current = clientInstance;
         creationFailedRef.current = false;
         setClient(clientInstance);
@@ -427,7 +437,7 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
           if (callbacksRef.current.onError) {
             unhandledErrorReporter.reset();
             callbacksRef.current.onError(e);
-          } else {
+          } else if (!callbacksRef.current.onBatch) {
             unhandledErrorReporter.report('[useNitroSse]', e);
           }
         });

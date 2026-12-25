@@ -540,6 +540,7 @@ export class NitroSseClient implements SseClient {
   }
 
   private _emit(type: string, event: SseEvent): void {
+    if (this._isDisposed) return;
     const listeners = this._listeners.get(type);
     if (!listeners || listeners.size === 0) return;
 
@@ -547,7 +548,7 @@ export class NitroSseClient implements SseClient {
     const snapshot = listeners.size;
     let i = 0;
     for (const listener of listeners) {
-      if (i++ >= snapshot) break;
+      if (this._isDisposed || i++ >= snapshot) break;
       try {
         listener(event);
       } catch (e) {
@@ -563,7 +564,7 @@ export class NitroSseClient implements SseClient {
       try {
         event.parsedData = JSON.parse(event.data);
       } catch {
-        event.parsedData = undefined;
+        // Leave parsedData unset when data is not valid JSON
       }
     }
   }
@@ -590,6 +591,7 @@ export class NitroSseClient implements SseClient {
     } catch (e) {
       logError('[NitroSse] Error in message tap:', e);
     }
+    if (this._isDisposed) return;
     const name = toListenerName(event.event);
     if (isDefaultEventName(name)) {
       this._emit('message', event);
@@ -626,7 +628,9 @@ export class NitroSseClient implements SseClient {
     } catch (e) {
       logError('[NitroSse] Error in onBatch callback:', e);
     }
+    if (this._isDisposed) return;
     for (const event of events) {
+      if (this._isDisposed) break;
       if (!event || typeof event !== 'object') continue;
       if (event.type === 'open') {
         this._unhandledErrorReporter.reset();
@@ -643,7 +647,11 @@ export class NitroSseClient implements SseClient {
       } else if (event.type) {
         this._emit(event.type, event);
       }
-      if (event.type === 'state' && event.state === 'closed') {
+      if (
+        !this._isDisposed &&
+        event.type === 'state' &&
+        event.state === 'closed'
+      ) {
         this._emit('close', { type: 'close' });
       }
     }

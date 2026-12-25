@@ -2366,6 +2366,40 @@ describe('useNitroSse Hook Tests', () => {
         warnSpy.mockRestore();
       }
     );
+
+    it('does not warn about unhandled SSE errors when onBatch is provided without onError', () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const onBatch = jest.fn();
+      useHookHarness({
+        url: TEST_URL,
+        onBatch,
+      });
+      flushEffects();
+
+      nativeCallback([
+        { type: 'error', message: 'network drop', reason: 'network_error' },
+      ]);
+
+      expect(onBatch).toHaveBeenCalledTimes(1);
+      expect(warnSpy).not.toHaveBeenCalled();
+      warnSpy.mockRestore();
+    });
+
+    it('resets dropped-event warning tracking when the client is recreated on URL change', () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      useHookHarness({ url: TEST_URL });
+      flushEffects();
+
+      nativeCallback([named('foo')]);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      useHookHarness({ url: `${TEST_URL}?v=2` });
+      flushEffects();
+
+      nativeCallback([named('foo')]);
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      warnSpy.mockRestore();
+    });
   });
 
   describe('safeSerializeConfig', () => {

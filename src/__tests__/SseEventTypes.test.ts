@@ -44,6 +44,8 @@ export function typeChecks(
   client.removeEventListener('price', onServerEvent);
   // @ts-expect-error 'error' listeners receive SseErrorEvent
   client.addEventListener('error', onServerEvent);
+  // @ts-expect-error surrounding whitespace still trims to lifecycle name 'error'
+  client.addEventListener(' error ', onServerEvent);
   // @ts-expect-error 'state' listeners receive SseStateEvent
   client.removeEventListener('state', onServerEvent);
   // A name known only at run time cannot be checked and is accepted
