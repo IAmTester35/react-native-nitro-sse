@@ -107,32 +107,32 @@ export function EventStream() {
 
 Inherits all [`SseClientOptions`](#configuration-reference-sseclientoptions) options plus:
 
-| Option          | Type                                                                      | Default | Description                                                                                                                                                      |
-| :-------------- | :------------------------------------------------------------------------ | :------ | :--------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `autoStart`     | `boolean`                                                                 | `true`  | Starts streaming on mount or when URL changes.                                                                                                                   |
-| `events`        | `{ [K in keyof TEvents]?: (event: SseMessageEvent<TEvents[K]>) => void }` | —       | Strongly-typed handlers by server event name (`event: <name>`), including the names `open`, `error`, `close`, `heartbeat` and `state`.                           |
-| `onMessage`     | `(event: SseMessageEvent<TMessage>) => void`                              | —       | Handler for unnamed events and `event: message`. Also receives named events with `namedEventDispatch: 'legacy'`.                                                 |
-| `onError`       | `(event: SseErrorEvent) => void`                                          | —       | Handler for transport or connection errors.                                                                                                                      |
-| `onOpen`        | `(event: SseOpenEvent) => void`                                           | —       | Handler for stream open events.                                                                                                                                  |
-| `onClose`       | `(event: SseCloseEvent) => void`                                          | —       | Handler for stream close events (after `stop()`; a stream closed by the server reconnects instead).                                                              |
-| `onHeartbeat`   | `(event: SseHeartbeatEvent) => void`                                      | —       | Handler for heartbeat ping comments (`:`). Heartbeats are sent to JS, `onBatch` included, only while this handler is given.                                      |
-| `onStateChange` | `(state: SseState, reason?: SseEventReason) => void`                      | —       | Handler for connection state transitions. [`reason`](#reason-values) is set for `reconnecting` and `failed`; `reconnecting` is repeated when its reason changes. |
+| Option          | Type                                                                      | Default | Description                                                                                                                                      |
+| :-------------- | :------------------------------------------------------------------------ | :------ | :----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `autoStart`     | `boolean`                                                                 | `true`  | Starts streaming on mount or when URL changes.                                                                                                   |
+| `events`        | `{ [K in keyof TEvents]?: (event: SseMessageEvent<TEvents[K]>) => void }` | —       | Typed handlers for named server events (`event: <name>`), including `open`, `error`, `close`, `heartbeat`, and `state`.                          |
+| `onMessage`     | `(event: SseMessageEvent<TMessage>) => void`                              | —       | Handler for unnamed events and `event: message` (also receives named events in `'legacy'` mode).                                                 |
+| `onError`       | `(event: SseErrorEvent) => void`                                          | —       | Handler for transport or connection errors.                                                                                                      |
+| `onOpen`        | `(event: SseOpenEvent) => void`                                           | —       | Handler for stream open events.                                                                                                                  |
+| `onClose`       | `(event: SseCloseEvent) => void`                                          | —       | Handler for stream close events after `stop()` (server-closed streams reconnect instead).                                                        |
+| `onHeartbeat`   | `(event: SseHeartbeatEvent) => void`                                      | —       | Handler for heartbeat comments (`:`). Heartbeats are forwarded to JS (including `onBatch`) only when this handler is set.                        |
+| `onStateChange` | `(state: SseState, reason?: SseEventReason) => void`                      | —       | Handler for state changes. [`reason`](#reason-values) is set for `reconnecting` and `failed`; `reconnecting` repeats when its `reason` changes.  |
 
 #### `UseNitroSseReturn`
 
-| Property                 | Type                                        | Description                                                                                                                            |
-| :----------------------- | :------------------------------------------ | :------------------------------------------------------------------------------------------------------------------------------------- |
-| `client`                 | `SseClient \| null`                         | Client instance (`null` before initialization, or when it could not be created).                                                       |
-| `isReady`                | `boolean`                                   | True after initial mount and client initialization.                                                                                    |
-| `state`                  | `SseState`                                  | `'idle' \| 'connecting' \| 'open' \| 'reconnecting' \| 'paused' \| 'closed' \| 'failed'`                                               |
-| `reason`                 | `SseEventReason \| undefined`               | Why the stream entered the current `state` (`reconnecting` or `failed`); `undefined` otherwise. See [`reason` values](#reason-values). |
-| `start()`                | `() => void`                                | Starts the stream.                                                                                                                     |
-| `stop()`                 | `() => void`                                | Stops the stream.                                                                                                                      |
-| `restart()`              | `() => void`                                | Restarts the handshake (see lifecycle notes).                                                                                          |
-| `flush()`                | `() => void`                                | Immediately flushes buffered events.                                                                                                   |
-| `setHeaders(headers)`    | `(headers: Record<string, string>) => void` | Replaces request headers from the next connection attempt, until the value of the `headers` option changes.                            |
-| `setLastProcessedId(id)` | `(id: string) => void`                      | Sets `Last-Event-ID` for reconnects; lost if the client is re-created.                                                                 |
-| `getStats()`             | `() => SseStats \| undefined`               | Returns connection metrics.                                                                                                            |
+| Property                 | Type                                        | Description                                                                                                                       |
+| :----------------------- | :------------------------------------------ | :-------------------------------------------------------------------------------------------------------------------------------- |
+| `client`                 | `SseClient \| null`                         | Client instance (`null` before mount or if creation failed).                                                                      |
+| `isReady`                | `boolean`                                   | `true` once the client is initialized.                                                                                            |
+| `state`                  | `SseState`                                  | `'idle' \| 'connecting' \| 'open' \| 'reconnecting' \| 'paused' \| 'closed' \| 'failed'`                                          |
+| `reason`                 | `SseEventReason \| undefined`               | Reason for the current `reconnecting` or `failed` state; `undefined` otherwise. See [`reason` values](#reason-values).            |
+| `start()`                | `() => void`                                | Starts the stream.                                                                                                                |
+| `stop()`                 | `() => void`                                | Stops the stream.                                                                                                                 |
+| `restart()`              | `() => void`                                | Restarts the connection (see lifecycle notes).                                                                                    |
+| `flush()`                | `() => void`                                | Flushes buffered events immediately.                                                                                              |
+| `setHeaders(headers)`    | `(headers: Record<string, string>) => void` | Replaces static request headers from the next connection attempt until the `headers` option changes.                              |
+| `setLastProcessedId(id)` | `(id: string) => void`                      | Sets `Last-Event-ID` for future reconnects; resets if the client is recreated.                                                    |
+| `getStats()`             | `() => SseStats \| undefined`               | Returns connection metrics.                                                                                                       |
 
 </details>
 
@@ -173,7 +173,7 @@ sse.start();
 // sse.dispose();
 ```
 
-The configuration is fixed for the lifetime of a client. To change the URL or an option, `dispose()` it and create a new one; headers can be replaced with `setHeaders()`.
+Options are fixed for a client's lifetime. To change the URL or options, call `dispose()` and create a new client. To update headers, call `setHeaders()`.
 
 ---
 
@@ -185,30 +185,30 @@ The configuration is fixed for the lifetime of a client. To change the URL or an
 <a id="configuration-reference-sseclientoptions"></a>
 <a id="configuration-reference-sseconfig"></a>
 
-`SseClientOptions` is the configuration object accepted by `createNitroSse()` and `useNitroSse()`. It extends the native data struct `SseConfig` with JS-only options (the last four rows):
+`SseClientOptions` is accepted by `createNitroSse()` and `useNitroSse()`. It extends the native `SseConfig` struct with four JS-only options (the last four rows):
 
-| Parameter               | Type                                    | Default    | Description                                                                                                                                                                                                                                                            |
-| :---------------------- | :-------------------------------------- | :--------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `url`                   | `string`                                | —          | **Required**. Target SSE endpoint URL.                                                                                                                                                                                                                                 |
-| `method`                | `'get' \| 'post'`                       | `'get'`    | HTTP method.                                                                                                                                                                                                                                                           |
-| `headers`               | `Record<string, string>`                | `{}`       | Request headers. A `Last-Event-ID` entry is the initial event ID; see [Last-Event-ID](#last-event-id).                                                                                                                                                                 |
-| `body`                  | `string`                                | —          | Body for POST requests.                                                                                                                                                                                                                                                |
-| `backgroundExecution`   | `boolean`                               | `false`    | Keeps the stream open while the app is in background, instead of pausing it. On iOS only for the limited time the OS grants, then it pauses; on Android the library does not pause it. No effect on Web.                                                               |
-| `batchingIntervalMs`    | `number`                                | `0`        | Batching delay in ms (`0` dispatches immediately).                                                                                                                                                                                                                     |
-| `maxBufferSize`         | `number`                                | `1000`     | Max buffer size before forcing event dispatch.                                                                                                                                                                                                                         |
-| `connectionTimeoutMs`   | `number`                                | `15000`    | Max wait in ms for the server's response (iOS, Web). On Android it covers only the TCP connect; the TLS handshake and the wait for the response are limited by `readTimeoutMs`.                                                                                        |
-| `readTimeoutMs`         | `number`                                | `300000`   | Inactivity timeout in ms before reconnecting. Set to 2–3× the server heartbeat interval; see [Connection Lifecycle](#connection-lifecycle--recovery).                                                                                                                  |
-| `retryIntervalMs`       | `number`                                | `1000`     | Base reconnect delay in ms. All platforms enforce a `1000ms` minimum effective floor (including server `retry:` directives).                                                                                                                                           |
-| `maxRetryIntervalMs`    | `number`                                | `30000`    | Maximum reconnect delay in ms before jitter; also caps server `retry:` and `Retry-After`.                                                                                                                                                                              |
-| `jitterFactor`          | `number`                                | `0.5`      | Jitter factor applied to reconnect delay (`0.0` to `1.0`).                                                                                                                                                                                                             |
-| `maxReconnectAttempts`  | `number`                                | `-1`       | Max reconnect retries (`-1` = infinite, `0` = disabled).                                                                                                                                                                                                               |
-| `maxAuthRetries`        | `number`                                | `3`        | Max consecutive 401/403 retries with `onBeforeRequest`; see [semantics](#maxauthretries-semantics).                                                                                                                                                                    |
-| `monitorNetwork`        | `boolean`                               | `true`     | Automatically pauses/resumes on network changes.                                                                                                                                                                                                                       |
-| `minStableConnectionMs` | `number`                                | `10000`    | Min time in ms a session must stay open to reset backoff and the attempt counter (a received event also does; comments do not). `0` = reset on every open.                                                                                                             |
-| `onBeforeRequest`       | `() => Promise<Record<string, string>>` | —          | Async hook to refresh headers prior to connection attempts.                                                                                                                                                                                                            |
-| `onBatch`               | `(events: SseEvent[]) => void`          | —          | Receives every batch before per-event listeners run: all event types except `close` (look for a `state` event with `state: 'closed'`). `heartbeat` events are included only while a `heartbeat` listener is registered.                                                |
-| `autoParseJSON`         | `boolean`                               | `false`    | Parses `data` with `JSON.parse` into `parsedData` (any JSON root; `undefined` when not valid JSON).                                                                                                                                                                    |
-| `namedEventDispatch`    | `'whatwg' \| 'legacy'`                  | `'whatwg'` | How `event: <name>` messages are delivered. `'whatwg'`: only to `<name>` listeners. `'legacy'`: to `message` and `<name>` listeners, as in 3.x, except the [reserved names](#differences-from-whatwg-eventsource). `'legacy'` is deprecated and will be removed in v5. |
+| Parameter               | Type                                    | Default    | Description                                                                                                                                                                                                  |
+| :---------------------- | :-------------------------------------- | :--------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`                   | `string`                                | —          | **Required**. Target SSE endpoint URL.                                                                                                                                                                       |
+| `method`                | `'get' \| 'post'`                       | `'get'`    | HTTP method.                                                                                                                                                                                                 |
+| `headers`               | `Record<string, string>`                | `{}`       | Request headers. A `Last-Event-ID` entry sets the initial event ID; see [Last-Event-ID](#last-event-id).                                                                                                     |
+| `body`                  | `string`                                | —          | Body for POST requests.                                                                                                                                                                                      |
+| `backgroundExecution`   | `boolean`                               | `false`    | Keeps the stream open in the background instead of pausing. On iOS, stays open for the OS-granted window before pausing; on Android, never pauses automatically. No effect on Web.                           |
+| `batchingIntervalMs`    | `number`                                | `0`        | Batching delay in ms (`0` dispatches immediately).                                                                                                                                                           |
+| `maxBufferSize`         | `number`                                | `1000`     | Max buffered events before forcing a flush.                                                                                                                                                                  |
+| `connectionTimeoutMs`   | `number`                                | `15000`    | Max wait in ms for the initial response (iOS, Web). On Android, covers only TCP connect; TLS handshake and response wait use `readTimeoutMs`.                                                                |
+| `readTimeoutMs`         | `number`                                | `300000`   | Idle timeout in ms before reconnecting. Set to 2–3× your server's heartbeat interval; see [Connection Lifecycle](#connection-lifecycle--recovery).                                                             |
+| `retryIntervalMs`       | `number`                                | `1000`     | Base reconnect delay in ms. All platforms enforce a `1000ms` minimum floor (including server `retry:` directives).                                                                                           |
+| `maxRetryIntervalMs`    | `number`                                | `30000`    | Max reconnect delay in ms before jitter; also caps server `retry:` and `Retry-After`.                                                                                                                        |
+| `jitterFactor`          | `number`                                | `0.5`      | Jitter factor for reconnect delays (`0.0` to `1.0`).                                                                                                                                                         |
+| `maxReconnectAttempts`  | `number`                                | `-1`       | Max reconnect attempts (`-1` = infinite, `0` = disabled).                                                                                                                                                    |
+| `maxAuthRetries`        | `number`                                | `3`        | Max consecutive 401/403 retries with `onBeforeRequest`; see [semantics](#maxauthretries-semantics).                                                                                                          |
+| `monitorNetwork`        | `boolean`                               | `true`     | Automatically pauses and resumes on network changes.                                                                                                                                                         |
+| `minStableConnectionMs` | `number`                                | `10000`    | Time in ms a session must stay open (or receive a message) before resetting backoff and the attempt counter. Comments do not count. `0` resets on every open.                                                |
+| `onBeforeRequest`       | `() => Promise<Record<string, string>>` | —          | Async hook to supply fresh headers before each connection attempt.                                                                                                                                           |
+| `onBatch`               | `(events: SseEvent[]) => void`          | —          | Receives each batch before per-event listeners run: all event types except `close` (check for `state: 'closed'` instead). Includes `heartbeat` only when a `heartbeat` listener is registered.               |
+| `autoParseJSON`         | `boolean`                               | `false`    | Parses `data` with `JSON.parse` into `parsedData` (supports any JSON root; `undefined` on invalid JSON).                                                                                                     |
+| `namedEventDispatch`    | `'whatwg' \| 'legacy'`                  | `'whatwg'` | Controls `event: <name>` delivery. `'whatwg'`: `<name>` listeners only. `'legacy'`: both `message` and `<name>` listeners, except [reserved names](#differences-from-whatwg-eventsource) (removed in v5).    |
 
 </details>
 
@@ -221,9 +221,9 @@ The configuration is fixed for the lifetime of a client. To change the URL or an
 - **`flush()`**: Flushes pending events in the buffer immediately.
 - **`getState()`**: Returns current `SseState`.
 - **`getStats()`**: Returns comprehensive connection metrics across transport (`rawBytesReceived`, `decompressedBytesReceived`, `totalBytesReceived`, `chunksReceived`, `lastStatusCode`), parser (`totalEventsReceived`, `commentsReceived`, `linesParsed`, `parseErrors`, `serverRetryDelayMs`), latency (`connectedAt`, `timeToFirstByteMs`, `lastEventTime`, `lastHeartbeatTime`, `maxEventGapMs`), buffer (`eventsBuffered`, `peakBufferedEvents`, `bufferFlushCount`, `bufferOverflowCount`), and diagnostics/lifecycle (`connectionAttempts`, `reconnectCount`, `lastReconnectDelayMs`, `disconnectReason`, `lastErrorTime`, `lastErrorCode`).
-- **`setHeaders(headers)`**: Replaces the static request headers without closing the connection; applies from the next connection attempt. Headers returned by `onBeforeRequest` are still merged on top; header names are matched case-insensitively, so `Authorization` from `onBeforeRequest` replaces a static `authorization`. A `Last-Event-ID` key has no effect: use `setLastProcessedId()`.
-- **`setLastProcessedId(id)`**: Sets the event ID to send in `Last-Event-ID` from the next connection attempt; see [Last-Event-ID](#last-event-id).
-- **`addEventListener(type, listener)`**: Subscribes to a lifecycle event (`'open'`, `'close'`, `'error'`, `'heartbeat'`, `'state'`), to unnamed server events (`'message'`), or to a custom server event name.
+- **`setHeaders(headers)`**: Replaces static request headers without closing the stream; takes effect on the next connection attempt. `onBeforeRequest` headers are merged on top case-insensitively (e.g. `Authorization` replaces `authorization`). `Last-Event-ID` is ignored here—use `setLastProcessedId()`.
+- **`setLastProcessedId(id)`**: Sets `Last-Event-ID` for the next connection attempt; see [Last-Event-ID](#last-event-id).
+- **`addEventListener(type, listener)`**: Listens for a lifecycle event (`'open'`, `'close'`, `'error'`, `'heartbeat'`, `'state'`), unnamed server events (`'message'`), or a named server event.
 - **`removeEventListener(type, listener)`**: Unsubscribes a specific listener.
 - **`removeAllEventListeners(type?)`**: Unregisters all listeners (or listeners for a given event type).
 - **`dispose()`**: Closes connection and releases native resources. Idempotent and safe to call multiple times.
@@ -281,21 +281,21 @@ sse.addEventListener('error', (event) => {
 
 ## Connection Lifecycle & Recovery
 
-`failed` is a **terminal** state. The library does not reconnect on its own from `failed`, even when the network returns or the app comes back to the foreground. Your app must call `start()` or `restart()` (hook: `start` / `restart`) to begin a fresh cycle; both reset the auth retry counter on every platform.
+`failed` is a **terminal** state. The library will not auto-reconnect from `failed`, even on network or foreground changes. Call `start()` or `restart()` to begin a fresh cycle; both reset the auth retry counter on all platforms.
 
 **Common causes of `failed`:**
 
 - HTTP `204`, or a `Content-Type` other than `text/event-stream`.
-- Any 2xx status other than `200`, or a 3xx response that is not followed (for example `304`).
-- Any 4xx status except `401`, `403`, `408` and `429`.
-- `401`/`403` when no `onBeforeRequest` is configured.
-- `maxAuthRetries` exceeded, or `maxReconnectAttempts` exceeded.
-- A parser limit exceeded.
-- An invalid URL or request, or (hook) options the client could not be created from.
+- Any non-`200` 2xx status, or an unfollowed 3xx status (e.g. `304`).
+- Any 4xx status except `401`, `403`, `408`, and `429`.
+- `401`/`403` without `onBeforeRequest`.
+- `maxAuthRetries` or `maxReconnectAttempts` exceeded.
+- Parser limit exceeded.
+- Invalid URL or request (or in the hook, options that fail client creation).
 
-**Retried automatically:** network errors, timeouts, `408`, `429`, `5xx`, and streams closed by the server. For `429` and `503`, a `Retry-After` header is honored. Both `Retry-After` and the server's `retry:` field are capped by `maxRetryIntervalMs` (before jitter), so a server cannot postpone reconnects indefinitely. Backoff and the reconnect-attempt counter reset once a session receives an event or stays open for `minStableConnectionMs`; a server that accepts and immediately closes is backed off like an error. A server `retry:` value is the base of that backoff: `retry: 5000` gives 5000, 10000, 20000 ms (before jitter, capped by `maxRetryIntervalMs`) while sessions stay unstable.
+**Retried automatically:** network errors, timeouts, `408`, `429`, `5xx`, and server-closed streams. `Retry-After` is honored for `429` and `503`. Both `Retry-After` and server `retry:` values are capped by `maxRetryIntervalMs` (before jitter). Backoff and `maxReconnectAttempts` reset only after a session receives a message or stays open for `minStableConnectionMs`; sessions that close immediately are backed off like errors, using the server's `retry:` delay as the base (e.g. `retry: 5000` → 5s, 10s, 20s before jitter, capped by `maxRetryIntervalMs`).
 
-**State between automatic attempts** depends on the platform. When an attempt starts, Web reports `connecting` at once, iOS reports it after `onBeforeRequest` (if set) resolves, and Android does not report it: the state stays `reconnecting` until the stream opens or the client gives up. Do not write code that depends on seeing `connecting` between `reconnecting` and `open`.
+**State between automatic attempts** stays `reconnecting` on iOS, Android, and Web until the stream opens or fails, repeating `reconnecting` only when `reason` changes. Calling `start()` while `reconnecting` ("Retry Now") switches to `connecting`.
 
 ```tsx
 const { state, start } = useNitroSse({ url, onBeforeRequest });
@@ -308,55 +308,55 @@ useEffect(() => {
 
 ### `reason` values
 
-`error` events, and `state` events whose state is `reconnecting` or `failed`, carry a `reason`. The hook also returns the `reason` of the current `state`. It is `undefined` in every other case, including `restart()`. A `reconnecting` state event is repeated when its reason changes.
+`error` events and `reconnecting`/`failed` state events include a `reason` (also returned by `useNitroSse`). It is `undefined` for all other states and on `restart()`. A `reconnecting` state event repeats when its `reason` changes.
 
-| `reason`                 | Meaning                                                                                                                                                                                                                                             | Next state                                                            |
-| :----------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------------- |
-| `connect_timeout`        | Timed out before the stream opened: no response within `connectionTimeoutMs`. On Android that limit covers only the TCP connect; the TLS handshake and the wait for the response are limited by `readTimeoutMs`, and also report `connect_timeout`. | `reconnecting`                                                        |
-| `read_timeout`           | No data for `readTimeoutMs` on an open stream.                                                                                                                                                                                                      | `reconnecting`                                                        |
-| `network_error`          | Transport failure, before or after the stream opened.                                                                                                                                                                                               | `reconnecting`                                                        |
-| `http_error`             | HTTP error status other than `401`/`403`.                                                                                                                                                                                                           | `reconnecting` for `408`, `429` and `5xx`; `failed` for any other 4xx |
-| `auth_error`             | `401`/`403`.                                                                                                                                                                                                                                        | `reconnecting` with `onBeforeRequest`; `failed` without it            |
-| `auth_limit`             | `maxAuthRetries` exhausted, by `401`/`403` or by `onBeforeRequest` failures.                                                                                                                                                                        | `failed`                                                              |
-| `interceptor_error`      | `onBeforeRequest` threw or timed out, with retries left.                                                                                                                                                                                            | `reconnecting`                                                        |
-| `invalid_config`         | Invalid URL, or the request could not be built. In the hook, also a client that could not be created (invalid options, native module missing): fix the cause, `start()` cannot recover it.                                                          | `failed`                                                              |
-| `invalid_response`       | `204`, any other 2xx except `200`, a 3xx that is not followed, a wrong `Content-Type`, or (Web) a response without a body.                                                                                                                          | `failed`                                                              |
-| `parser_error`           | A parser limit was exceeded.                                                                                                                                                                                                                        | `failed`                                                              |
-| `max_reconnect_attempts` | `maxReconnectAttempts` reached.                                                                                                                                                                                                                     | `failed`                                                              |
-| `server_closed`          | The server closed the stream cleanly. The only reason without an `error` event.                                                                                                                                                                     | `reconnecting`                                                        |
+| `reason`                 | Meaning                                                                                                                                                      | Next state                                                      |
+| :----------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------- | :-------------------------------------------------------------- |
+| `connect_timeout`        | Timed out before the stream opened (`connectionTimeoutMs`; on Android, TCP connect uses `connectionTimeoutMs` and TLS/response wait uses `readTimeoutMs`).   | `reconnecting`                                                  |
+| `read_timeout`           | No data received for `readTimeoutMs` on an open stream.                                                                                                      | `reconnecting`                                                  |
+| `network_error`          | Transport failure before or after the stream opened.                                                                                                         | `reconnecting`                                                  |
+| `http_error`             | HTTP error status other than `401`/`403`.                                                                                                                    | `reconnecting` for `408`, `429`, `5xx`; `failed` for other 4xx  |
+| `auth_error`             | HTTP `401`/`403`.                                                                                                                                            | `reconnecting` with `onBeforeRequest`; `failed` without it      |
+| `auth_limit`             | `maxAuthRetries` exhausted (from `401`/`403` or `onBeforeRequest` failures).                                                                                 | `failed`                                                        |
+| `interceptor_error`      | `onBeforeRequest` threw or timed out, with retries remaining.                                                                                                | `reconnecting`                                                  |
+| `invalid_config`         | Invalid URL or request. In the hook, also failed client creation (invalid options or missing native module)—fix the config; `start()` cannot recover.        | `failed`                                                        |
+| `invalid_response`       | `204`, non-`200` 2xx, unfollowed 3xx, wrong `Content-Type`, or (Web) missing response body.                                                                  | `failed`                                                        |
+| `parser_error`           | Parser limit exceeded.                                                                                                                                       | `failed`                                                        |
+| `max_reconnect_attempts` | `maxReconnectAttempts` reached.                                                                                                                              | `failed`                                                        |
+| `server_closed`          | Server closed the stream cleanly (the only reason without an `error` event).                                                                                 | `reconnecting`                                                  |
 
 ### `maxAuthRetries` semantics
 
-| Rule                    | Behavior                                                                                                                                                                         |
-| :---------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| No `onBeforeRequest`    | `401`/`403` fail immediately; `maxAuthRetries` is ignored.                                                                                                                       |
-| Counting                | Counts **consecutive** auth failures. Total attempts = `1 + maxAuthRetries`; `0` fails on the first `401`/`403`. The last failure is reported once, with `reason: 'auth_limit'`. |
-| Counter reset           | Resets to `0` when a connection opens, and on `start()` or `restart()`.                                                                                                          |
-| Interceptor failures    | An error or timeout in `onBeforeRequest` also counts (`reason: 'interceptor_error'`, no `statusCode`).                                                                           |
-| Backoff & reconnect cap | Auth retries use the normal backoff and also count toward `maxReconnectAttempts` (`0` means no auth retry).                                                                      |
-| `403` handling          | Retried like `401` when `onBeforeRequest` is set (new credentials may succeed). To stop on a real denial, inspect `event.data` in an `error` listener and call `stop()`.         |
+| Rule                    | Behavior                                                                                                                                                                   |
+| :---------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No `onBeforeRequest`    | `401`/`403` fail immediately; `maxAuthRetries` is ignored.                                                                                                                 |
+| Counting                | Counts **consecutive** auth failures. Total attempts = `1 + maxAuthRetries` (`0` fails on the first `401`/`403`). The final failure emits once with `reason: 'auth_limit'`. |
+| Counter reset           | Resets to `0` on `open`, `start()`, and `restart()`.                                                                                                                       |
+| Interceptor failures    | Errors and timeouts in `onBeforeRequest` count too (`reason: 'interceptor_error'`, no `statusCode`).                                                                       |
+| Backoff & reconnect cap | Auth retries follow normal backoff and count toward `maxReconnectAttempts` (`0` disables auth retries).                                                                    |
+| `403` handling          | Retried like `401` when `onBeforeRequest` is set. To stop on a hard denial, inspect `event.data` in an `error` listener and call `stop()`.                                 |
 
 ### Detecting dead connections (`readTimeoutMs`)
 
-`readTimeoutMs` is the dead-connection detector. Any received data, including `:` comment lines, resets the timer. Set it to roughly **2–3×** your server's heartbeat interval (for a 15s heartbeat, `readTimeoutMs: 45000`). The default of `300000` ms can leave a half-open connection undetected for up to 5 minutes.
+`readTimeoutMs` detects dead connections. Any incoming data—including `:` comments—resets the timer. Set it to **2–3×** your server's heartbeat interval (e.g. `45000` for a 15s heartbeat). The 5-minute default (`300000`) can hide a half-open connection for up to 5 minutes.
 
 ## Last-Event-ID
 
-- A client starts from the first `Last-Event-ID` header in its options (matched case-insensitively; an empty value means no ID), then follows the IDs the server sends. `start()`, `stop()`, `restart()` and automatic reconnects keep the current ID.
-- `setLastProcessedId(id)` overrides it from the next connection attempt. In the hook it only works once `isReady` is true (earlier calls only warn); to resume on mount, pass `headers: { 'Last-Event-ID': savedId }`.
-- **Hook (`useNitroSse`)**: the ID is lost when the client is re-created, which happens when `autoStart` or any connection option other than `headers` changes, or when `onBeforeRequest` or `onBatch` is added or removed. Changing `headers` keeps the client and the ID, so it is safe for rotating a token (as is `onBeforeRequest`).
-- `event.id` is the last ID seen, so an event without an `id:` field carries the previous one. When a connection starts with an ID (after a reconnect, or from the options), iOS and Web report that ID; on Android `event.id` is `undefined` until the server sends one on that connection (the `Last-Event-ID` header is still sent).
+- A client starts with the first `Last-Event-ID` header in `options.headers` (case-insensitive; empty means none), then tracks IDs sent by the server. `start()`, `stop()`, `restart()`, and auto-reconnects preserve the current ID.
+- `setLastProcessedId(id)` sets the ID for the next connection attempt (pass `''` to clear it). In the hook, it only works once `isReady` is `true`—pass `headers: { 'Last-Event-ID': savedId }` to resume on mount.
+- **Hook (`useNitroSse`)**: The ID resets when the client is recreated (changing `autoStart`, any non-`headers` option, or adding/removing `onBeforeRequest` or `onBatch`). Updating `headers` keeps the client and ID intact, so it is safe for token rotation.
+- `event.id` always holds the last seen ID, including IDs carried across reconnects or seeded from `headers['Last-Event-ID']` on iOS, Android, and Web.
 
 ## Differences from WHATWG EventSource
 
-- Server events named `open`/`error`/`close`/`heartbeat`/`state` are delivered to `message` listeners (hook: `events[name]`), not to lifecycle listeners.
-- Whitespace around an event name is ignored when choosing listeners: `event: price ` reaches `price` listeners (hook: `events.price`), and a name that is only whitespace counts as unnamed. `event.event` keeps the name as the server sent it.
-- `408`, `429` and `5xx` responses are retried, instead of failing every non-200 response.
-- POST requests, custom headers and `onBeforeRequest` are supported.
+- Server events named `open`, `error`, `close`, `heartbeat`, or `state` go to `message` listeners (hook: `events[name]`), not lifecycle listeners.
+- Leading and trailing whitespace in event names is trimmed when matching listeners (e.g. `event: price ` matches `price`; whitespace-only names count as unnamed). `event.event` keeps the raw name from the server.
+- `408`, `429`, and `5xx` responses are retried automatically instead of failing.
+- POST requests, custom headers, and `onBeforeRequest` are supported.
 
 ## Local test server
 
-A minimal SSE server for development and tests:
+A minimal SSE server for local development and tests:
 
 ```js
 // server.mjs — run with: node server.mjs
@@ -377,13 +377,13 @@ http
   .listen(33333);
 ```
 
-On the Android emulator use `http://10.0.2.2:33333`; a browser page on another origin also needs CORS headers, including `Access-Control-Allow-Headers: Cache-Control, Last-Event-ID`. [`example/script/sse-server.mjs`](example/script/sse-server.mjs) has ready-made scenarios for `401`, `204`, `429` with `Retry-After`, named events and gzip; its CORS headers also cover the Web driver, except that a page on another origin cannot read `Retry-After`.
+On the Android emulator, use `http://10.0.2.2:33333`. Cross-origin browser pages also need CORS headers, including `Access-Control-Allow-Headers: Cache-Control, Last-Event-ID`. [`example/script/sse-server.mjs`](example/script/sse-server.mjs) includes ready-made routes for `401`, `204`, `429` with `Retry-After`, named events, and gzip (note that browsers hide `Retry-After` cross-origin unless exposed via `Access-Control-Expose-Headers`).
 
 ## Migrating from 3.x to 4.0
 
 ### Client creation
 
-`createNitroSse(options)` takes the configuration, and `setup()` is gone. Its second argument is now the `onBatch` option. To change the URL or options, dispose the client and create a new one. `NitroSseStateError` is removed.
+Pass config directly to `createNitroSse(options)`. `setup()` and `NitroSseStateError` are removed, and the old batch callback is now `onBatch`. To change the URL or options, call `dispose()` and create a new client.
 
 ```ts
 // 3.x
@@ -396,7 +396,7 @@ const sse = createNitroSse({ url, onBatch: (events) => handleBatch(events) });
 
 ### `isConnected`
 
-Removed from the hook and the client. Derive it from `state` (client: `getState()`).
+Removed from both the hook and client. Derive it from `state` (`getState()` on the client).
 
 ```ts
 // 3.x
@@ -410,7 +410,7 @@ const isActive =
 
 ### Headers
 
-`setHeaders()` replaces the whole header set, where `updateHeaders()` merged into it: pass every header you want to keep. In the hook, removing a key from `headers` no longer re-creates the client or reconnects. The hook's `setHeaders()` stays in effect, also for a client the hook re-creates, until the value of the `headers` option changes.
+`setHeaders()` replaces `updateHeaders()` and overwrites the entire static header set instead of merging, so include every header you want to keep. In `useNitroSse`, removing a key from `headers` no longer recreates the client or reconnects. Headers set via `setHeaders()` persist across client recreations until the `headers` option changes.
 
 ```ts
 // 3.x
@@ -422,7 +422,7 @@ sse.setHeaders({ 'X-App': 'demo', 'Authorization': 'Bearer NEW' });
 
 ### `autoParseJSON`
 
-`parsedData` is now exactly `JSON.parse(data)` on every platform, for any JSON root, and is typed `unknown` until you give it a type.
+`parsedData` now uses `JSON.parse(data)` on every platform, supports any JSON root value, and defaults to `unknown`.
 
 ```ts
 // 3.x
@@ -436,9 +436,9 @@ sse.addEventListener<{ amount: number }>('price', (e) =>
 
 ### Event types
 
-`SseEvent` is a union: narrow by `type` before reading other fields. `statusCode` exists only on `open` events and on `error` events that come from an HTTP response (no more `-1`, `200` on messages, or iOS transport codes). An event has only the fields of its kind on every platform, so `'statusCode' in e` and `Object.keys(e)` give the same answer on iOS, Android and Web. The `close` event is just `{ type: 'close' }`.
+`SseEvent` is now a discriminated union on `type`, and each event only contains fields for its kind (so `'statusCode' in e` and `Object.keys(e)` match across iOS, Android, and Web). `statusCode` is present only on `open` events and HTTP `error` events—no more `-1`, `200` on messages, or iOS transport codes. The `close` event is `{ type: 'close' }`.
 
-`statusCode === -1` marked an error raised before any request was sent: a failing `onBeforeRequest` (iOS, Web), an invalid URL (iOS), or a client that `useNitroSse` could not create. Those errors now have no `statusCode` and are told apart by `reason`. Do not replace the test with `statusCode === undefined`: that is also true for network errors, timeouts and every other error without an HTTP response, which did not have `-1` in 3.x.
+In 3.x, `statusCode === -1` meant an error happened before any request was sent (`onBeforeRequest` failure, invalid URL, or failed hook creation). Use `reason` instead—do not switch to `statusCode === undefined`, which also matches network errors and timeouts.
 
 ```ts
 // 3.x
@@ -451,7 +451,7 @@ sse.addEventListener('error', (e) => {
   const noRequest =
     e.reason === 'interceptor_error' ||
     e.reason === 'invalid_config' ||
-    // auth_limit also ends a run of 401/403 responses; those carry the status
+    // auth_limit can also follow 401/403 responses, which include statusCode
     (e.reason === 'auth_limit' && e.statusCode === undefined);
   if (noRequest) handleNoRequest();
 });
@@ -459,7 +459,7 @@ sse.addEventListener('error', (e) => {
 
 ### Mock streaming
 
-The `mock` option and `injectMockEvent()` are gone, and passing `mock` throws `NitroSseValidationError`. Point `url` at a [local test server](#local-test-server).
+`mock` and `injectMockEvent()` are removed, and passing `mock` throws `NitroSseValidationError`. Point `url` at a [local test server](#local-test-server).
 
 ```ts
 // 3.x
@@ -471,7 +471,7 @@ const sse = createNitroSse({ url: 'http://localhost:33333/events' });
 
 ### Named events
 
-`event: <name>` messages reach only `<name>` listeners (hook: `events[name]`). `message` listeners and `onMessage` no longer see them.
+`event: <name>` messages now go only to `<name>` listeners (hook: `events[name]`), not to `message` or `onMessage`.
 
 ```ts
 // 3.x
@@ -483,11 +483,11 @@ sse.addEventListener('message', (e) => {
 sse.addEventListener('price', (e) => updatePrice(e.data));
 ```
 
-In development, a warning is logged once for each event name that nothing handles. **An app that sets `onBatch` gets no such warning**, so check your `message` listeners and `onMessage` for named events yourself. To migrate later, set `namedEventDispatch: 'legacy'` (deprecated, removed in v5).
+In development, unhandled event names log a warning once per name. **Apps using `onBatch` do not get this warning**, so audit your `message` / `onMessage` handlers manually. To migrate gradually, set `namedEventDispatch: 'legacy'` (deprecated; removed in v5).
 
 ### Lifecycle listeners
 
-`open`, `error`, `close`, `heartbeat` and `state` listeners, and the matching hook callbacks, no longer receive server events that use those names, with `namedEventDispatch: 'legacy'` too. On the client such events reach `message` listeners; in the hook, `events[name]`.
+`open`, `error`, `close`, `heartbeat`, and `state` listeners (and their hook callbacks) no longer receive server events using those names, even with `namedEventDispatch: 'legacy'`. Use `message` listeners on the client or `events[name]` in the hook.
 
 ```ts
 // 3.x
@@ -503,7 +503,7 @@ sse.addEventListener('message', (e) => {
 
 ### Heartbeats
 
-Heartbeats are sent to JS only while a `heartbeat` listener (hook: `onHeartbeat`) is registered. If you read them from the batch callback, register one. `readTimeoutMs` and `getStats()` count them either way.
+Heartbeats are forwarded to JS only while a `heartbeat` listener or `onHeartbeat` is registered. If you read heartbeats in `onBatch`, register a `heartbeat` listener. `readTimeoutMs` and `getStats()` still count them either way.
 
 ```ts
 // 3.x
@@ -516,7 +516,7 @@ sse.addEventListener('heartbeat', () => {});
 
 ### `stale` state
 
-Removed: a timeout goes straight to `reconnecting`. Read [`reason`](#reason-values) instead.
+Removed. Timeouts go straight to `reconnecting`—check [`reason`](#reason-values) instead.
 
 ```ts
 // 3.x
@@ -534,7 +534,7 @@ sse.addEventListener('state', (e) => {
 
 ### Reconnect backoff
 
-Backoff and the `maxReconnectAttempts` counter no longer reset as soon as the connection opens: the session must receive an event or stay open for `minStableConnectionMs`. Keep the default unless you depend on the 3.x timing.
+Backoff and `maxReconnectAttempts` reset only after a session receives a message or stays open for `minStableConnectionMs`. Keep the default unless you need 3.x timing.
 
 ```ts
 // 3.x
@@ -550,11 +550,11 @@ const sse = createNitroSse({
 
 ### Redirects (iOS/Android)
 
-A 3xx response that is not followed (for example `304`) ends in `failed` instead of reconnecting indefinitely. Recover with `start()` if your server can return one.
+Unfollowed 3xx responses (e.g. `304`) now end in `failed` instead of reconnecting forever. Call `start()` to recover if needed.
 
 ```ts
 // 3.x
-sse.start(); // kept reconnecting by itself
+sse.start(); // kept reconnecting automatically
 
 // 4.0
 sse.addEventListener('state', (e) => {
@@ -564,7 +564,7 @@ sse.addEventListener('state', (e) => {
 
 ### Auth limit (Web)
 
-When `onBeforeRequest` failures exhaust `maxAuthRetries`, Web emits one `error` event, as iOS and Android do, not an interceptor error followed by the limit error.
+When `onBeforeRequest` failures exhaust `maxAuthRetries`, Web now emits a single `error` event (`reason: 'auth_limit'`), matching iOS and Android.
 
 ```ts
 // 3.x
@@ -580,7 +580,7 @@ sse.addEventListener('error', (e) => {
 
 ### Unnamed events and missing IDs (iOS)
 
-As on Android and Web, `event` is `undefined` for an unnamed event, and `id` is `undefined` when there is no ID to report (see [Last-Event-ID](#last-event-id)). They were `'message'` and `''`.
+Unnamed events now have `event: undefined` (was `'message'`) and missing IDs have `id: undefined` (was `''`), matching Android and Web (see [Last-Event-ID](#last-event-id)).
 
 ```ts
 // 3.x
@@ -595,7 +595,7 @@ sse.addEventListener('message', (e) => {
 });
 ```
 
-> **Exports and peer dependency**: `NitroSseClient`, `FetchSseDriver`, `validateConfig`, `sanitizeHeaders`, `warnInsecureCredentials` and `safeSerializeConfig` are no longer exported; use `createNitroSse()` or `useNitroSse()`. `react-native-nitro-modules` must be 0.37.2 or later.
+> **Exports and peer dependency**: Internal helpers (`NitroSseClient`, `FetchSseDriver`, `validateConfig`, `sanitizeHeaders`, `warnInsecureCredentials`, `safeSerializeConfig`) are no longer exported—use `createNitroSse()` or `useNitroSse()`. `react-native-nitro-modules` must be `>= 0.37.2`.
 
 ---
 
