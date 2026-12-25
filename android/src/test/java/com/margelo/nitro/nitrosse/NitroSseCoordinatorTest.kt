@@ -47,7 +47,6 @@ class NitroSseCoordinatorTest {
             2.0,
             3.0,
             false,
-            false,
             null
         )
     }
@@ -87,7 +86,7 @@ class NitroSseCoordinatorTest {
         sse.setup(config) { _ -> }
         drainLoopers()
 
-        assertFalse(sse.isConnected())
+        assertFalse(sse.isActive())
         assertEquals(SseState.IDLE, sse.getState())
         
         val stats = sse.getStats()
@@ -95,12 +94,12 @@ class NitroSseCoordinatorTest {
         
         sse.start()
         drainLoopers()
-        assertTrue(sse.isConnected())
+        assertTrue(sse.isActive())
         assertEquals(SseState.CONNECTING, sse.getState())
         
         sse.stop()
         drainLoopers()
-        assertFalse(sse.isConnected())
+        assertFalse(sse.isActive())
         assertEquals(SseState.CLOSED, sse.getState())
     }
 
@@ -172,13 +171,13 @@ class NitroSseCoordinatorTest {
         sse.stop()
         drainLoopers()
 
-        assertFalse("stop() issued after restart() must leave the client stopped", sse.isConnected())
+        assertFalse("stop() issued after restart() must leave the client stopped", sse.isActive())
         assertEquals(SseState.CLOSED, sse.getState())
 
         // No delayed reconnect may revive the stream either.
         dispatcher.advanceTimeBy(60000)
         drainLoopers()
-        assertFalse(sse.isConnected())
+        assertFalse(sse.isActive())
         assertEquals(SseState.CLOSED, sse.getState())
     }
 
@@ -200,7 +199,7 @@ class NitroSseCoordinatorTest {
         sse.connectionDidFail(java.io.IOException("stale-socket-failure"), null, null, oldReqId)
         drainLoopers()
 
-        assertTrue(sse.isConnected())
+        assertTrue(sse.isActive())
         assertTrue(
             "Stale socket failure must not surface as an ERROR event",
             emittedEvents.none { it.type == SseEventType.ERROR && it.message == "stale-socket-failure" }
@@ -233,7 +232,7 @@ class NitroSseCoordinatorTest {
         sse.connectionDidFail(Exception("Fatal Error"), errorResponse, actualReqId)
         drainLoopers()
         
-        assertFalse(sse.isConnected())
+        assertFalse(sse.isActive())
         assertEquals(SseState.FAILED, sse.getState())
         
         val errorEvent = emittedEvents.find { it.type == SseEventType.ERROR }
@@ -264,7 +263,7 @@ class NitroSseCoordinatorTest {
         sse.connectionDidFail(Exception("Not Found"), errorResponse, actualReqId)
         drainLoopers()
         
-        assertFalse(sse.isConnected())
+        assertFalse(sse.isActive())
         assertEquals(SseState.FAILED, sse.getState())
         
         val errorEvent = emittedEvents.find { it.type == SseEventType.ERROR }
@@ -291,7 +290,7 @@ class NitroSseCoordinatorTest {
         sse.connectionDidFail(Exception("Method Not Allowed"), errorResponse, actualReqId)
         drainLoopers()
         
-        assertFalse(sse.isConnected())
+        assertFalse(sse.isActive())
         assertEquals(SseState.FAILED, sse.getState())
     }
 
@@ -314,7 +313,7 @@ class NitroSseCoordinatorTest {
         sse.connectionDidFail(Exception("Gone"), errorResponse, actualReqId)
         drainLoopers()
         
-        assertFalse(sse.isConnected())
+        assertFalse(sse.isActive())
         assertEquals(SseState.FAILED, sse.getState())
     }
 
@@ -337,7 +336,7 @@ class NitroSseCoordinatorTest {
         sse.connectionDidFail(Exception("Unprocessable Entity"), errorResponse, actualReqId)
         drainLoopers()
         
-        assertFalse(sse.isConnected())
+        assertFalse(sse.isActive())
         assertEquals(SseState.FAILED, sse.getState())
     }
 
@@ -397,6 +396,7 @@ class NitroSseCoordinatorTest {
             emittedEvents.addAll(events)
         }
         detachRealNetwork(sse)
+        sse.setHeartbeatEventsEnabled(true)
         drainLoopers()
         sse.start()
         drainLoopers()
@@ -413,6 +413,59 @@ class NitroSseCoordinatorTest {
         val heartbeatEvent = emittedEvents.find { it.type == SseEventType.HEARTBEAT }
         assertNotNull(heartbeatEvent)
         assertEquals("keepalive-text-payload", heartbeatEvent?.message)
+    }
+
+    @Test
+    fun testHeartbeatNotForwardedByDefault() {
+        val sse = NitroSse(dispatcher)
+        val emittedEvents = mutableListOf<SseEvent>()
+        sse.setup(createMockConfig()) { events ->
+            emittedEvents.addAll(events)
+        }
+        detachRealNetwork(sse)
+        drainLoopers()
+        sse.start()
+        drainLoopers()
+
+        val reqIdField = NitroSse::class.java.getDeclaredField("requestId").apply { isAccessible = true }
+        sse.connectionDidReceiveComment("ping", reqIdField.get(sse) as String)
+        sse.flush()
+        drainLoopers()
+
+        assertTrue("Lifecycle events must still be delivered", emittedEvents.isNotEmpty())
+        assertFalse(emittedEvents.any { it.type == SseEventType.HEARTBEAT })
+        val stats = sse.getStats()
+        assertEquals(1.0, stats.commentsReceived, 0.0)
+        assertNotNull(stats.lastHeartbeatTime)
+        assertEquals(4.0, stats.totalBytesReceived, 0.0)
+        sse.stop()
+        drainLoopers()
+    }
+
+    @Test
+    fun testHeartbeatForwardedWhenEnabled() {
+        val sse = NitroSse(dispatcher)
+        val emittedEvents = mutableListOf<SseEvent>()
+        sse.setup(createMockConfig()) { events ->
+            emittedEvents.addAll(events)
+        }
+        detachRealNetwork(sse)
+        drainLoopers()
+        sse.setHeartbeatEventsEnabled(true)
+        sse.start()
+        drainLoopers()
+
+        val reqIdField = NitroSse::class.java.getDeclaredField("requestId").apply { isAccessible = true }
+        sse.connectionDidReceiveComment("ping", reqIdField.get(sse) as String)
+        sse.flush()
+        drainLoopers()
+
+        assertEquals(
+            listOf("ping"),
+            emittedEvents.filter { it.type == SseEventType.HEARTBEAT }.map { it.message }
+        )
+        sse.stop()
+        drainLoopers()
     }
 
     @Test
@@ -435,7 +488,7 @@ class NitroSseCoordinatorTest {
         sse.connectionDidFail(Exception("No Content"), errorResponse, actualReqId)
         drainLoopers()
         
-        assertFalse(sse.isConnected())
+        assertFalse(sse.isActive())
         assertEquals(SseState.FAILED, sse.getState())
     }
 
@@ -459,7 +512,7 @@ class NitroSseCoordinatorTest {
         sse.connectionDidFail(Exception("Auth Error"), errorResponse, actualReqId)
         drainLoopers()
         
-        assertFalse(sse.isConnected())
+        assertFalse(sse.isActive())
         assertEquals(SseState.FAILED, sse.getState())
     }
 
@@ -484,7 +537,7 @@ class NitroSseCoordinatorTest {
         drainLoopers()
         
         // 429 without Retry-After header falls back to exponential backoff reconnection
-        assertTrue(sse.isConnected())
+        assertTrue(sse.isActive())
         assertEquals(SseState.RECONNECTING, sse.getState())
         sse.stop()
         drainLoopers()
@@ -500,6 +553,7 @@ class NitroSseCoordinatorTest {
             emittedEvents.addAll(events)
         }
         detachRealNetwork(sse)
+        sse.setHeartbeatEventsEnabled(true)
         drainLoopers()
         
         sse.start()
@@ -564,7 +618,7 @@ class NitroSseCoordinatorTest {
         drainLoopers()
         
         // Max reconnection attempts (1) reached, stops scheduling and transitions to FAILED
-        assertFalse(sse.isConnected())
+        assertFalse(sse.isActive())
         assertEquals(SseState.FAILED, sse.getState())
     }
 
@@ -611,25 +665,178 @@ class NitroSseCoordinatorTest {
         assertEquals("event-2", lastIdField.get(sse))
     }
 
-    @Test
-    fun testUpdateHeadersMergesWithExistingHeaders() {
+    private fun eventStreamResponse(body: String): okhttp3.mockwebserver.MockResponse =
+        okhttp3.mockwebserver.MockResponse()
+            .setResponseCode(200)
+            .addHeader("Content-Type", "text/event-stream")
+            .setBody(body)
+
+    /**
+     * Runs a MockWebServer-backed session: serves [firstResponse] then empty streams, waits until an
+     * emitted event satisfies [trigger], runs [action], then [afterAction] (e.g. advancing virtual
+     * time) until the coordinator has sent a second request. Returns the first two requests.
+     */
+    private fun captureTwoRequests(
+        config: SseConfig,
+        firstResponse: okhttp3.mockwebserver.MockResponse,
+        trigger: (SseEvent) -> Boolean,
+        action: (NitroSse) -> Unit,
+        afterAction: (NitroSse) -> Unit = {}
+    ): List<okhttp3.mockwebserver.RecordedRequest> {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.enqueue(firstResponse)
+        server.enqueue(eventStreamResponse(""))
+        server.enqueue(eventStreamResponse(""))
+        server.start()
         val sse = NitroSse(dispatcher)
-        val config = createMockConfig().copy(headers = mapOf("X-Initial" to "1", "Authorization" to "old"))
-        
-        sse.setup(config) { _ -> }
-        detachRealNetwork(sse)
-        drainLoopers()
-        
-        sse.updateHeaders(mapOf("Authorization" to "new", "Tenant" to "tenant-1"))
-        drainLoopers()
-        
-        val configField = NitroSse::class.java.getDeclaredField("config")
-        configField.isAccessible = true
-        val currentConfig = configField.get(sse) as SseConfig
-        
-        assertEquals("1", currentConfig.headers?.get("X-Initial"))
-        assertEquals("new", currentConfig.headers?.get("Authorization"))
-        assertEquals("tenant-1", currentConfig.headers?.get("Tenant"))
+        try {
+            val events = java.util.Collections.synchronizedList(mutableListOf<SseEvent>())
+            sse.setup(config.copy(url = server.url("/events").toString())) { events.addAll(it) }
+            drainLoopers()
+            sse.start()
+            waitForCondition { synchronized(events) { events.any(trigger) } }
+            action(sse)
+            afterAction(sse)
+            waitForCondition { server.requestCount >= 2 }
+            val first = server.takeRequest(1, java.util.concurrent.TimeUnit.SECONDS)
+            val second = server.takeRequest(1, java.util.concurrent.TimeUnit.SECONDS)
+            return listOf(checkNotNull(first), checkNotNull(second))
+        } finally {
+            sse.dispose()
+            drainLoopers()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `setHeaders replaces static headers on the next attempt`() {
+        val requests = captureTwoRequests(
+            config = createMockConfig().copy(
+                headers = mapOf("Authorization" to "a", "X-Tenant" to "t"),
+                retryIntervalMs = 10000.0
+            ),
+            firstResponse = eventStreamResponse("data: x\n\n"),
+            trigger = { it.type == SseEventType.MESSAGE },
+            action = { sse ->
+                sse.setHeaders(mapOf("X-Tenant" to "u"))
+                sse.restart()
+            }
+        )
+
+        assertEquals("t", requests[0].getHeader("X-Tenant"))
+        assertEquals("u", requests[1].getHeader("X-Tenant"))
+        assertNull(requests[1].getHeader("Authorization"))
+    }
+
+    @Test
+    fun `setHeaders with an empty object clears static headers`() {
+        val requests = captureTwoRequests(
+            config = createMockConfig().copy(
+                headers = mapOf("Authorization" to "a", "X-Tenant" to "t"),
+                retryIntervalMs = 10000.0
+            ),
+            firstResponse = eventStreamResponse("data: x\n\n"),
+            trigger = { it.type == SseEventType.MESSAGE },
+            action = { sse ->
+                sse.setHeaders(emptyMap())
+                sse.restart()
+            }
+        )
+
+        val next = requests[1]
+        assertEquals("text/event-stream", next.getHeader("Accept"))
+        assertEquals("no-cache", next.getHeader("Cache-Control"))
+        assertNull(next.getHeader("Authorization"))
+        assertNull(next.getHeader("X-Tenant"))
+        assertNull(next.getHeader("Last-Event-ID"))
+    }
+
+    @Test
+    fun `setHeaders does not change Last-Event-ID`() {
+        val requests = captureTwoRequests(
+            config = createMockConfig().copy(retryIntervalMs = 10000.0),
+            firstResponse = eventStreamResponse("id: 7\ndata: x\n\n"),
+            trigger = { it.type == SseEventType.MESSAGE },
+            action = { sse ->
+                sse.setHeaders(mapOf("Last-Event-ID" to "1"))
+                sse.restart()
+            }
+        )
+
+        assertEquals("7", requests[1].getHeader("Last-Event-ID"))
+    }
+
+    @Test
+    fun `setHeaders applies to automatic reconnects`() {
+        // The second request is the one the coordinator issues by itself after the server's clean
+        // close: no start()/restart() call from the test, only virtual time advancing the backoff.
+        val requests = captureTwoRequests(
+            config = createMockConfig().copy(
+                headers = mapOf("Authorization" to "a"),
+                retryIntervalMs = 100.0,
+                jitterFactor = 0.0
+            ),
+            firstResponse = eventStreamResponse("data: x\n\n")
+                .setBodyDelay(500, java.util.concurrent.TimeUnit.MILLISECONDS),
+            trigger = { it.type == SseEventType.STATE && it.state == SseState.OPEN },
+            action = { sse -> sse.setHeaders(mapOf("X-Tenant" to "u")) },
+            afterAction = { sse ->
+                waitForCondition { sse.getState() == SseState.RECONNECTING }
+                dispatcher.advanceTimeBy(1000L)
+            }
+        )
+
+        assertEquals("a", requests[0].getHeader("Authorization"))
+        assertEquals("u", requests[1].getHeader("X-Tenant"))
+        assertNull(requests[1].getHeader("Authorization"))
+    }
+
+    /** Runs one attempt against a MockWebServer and returns the request as it arrived. */
+    private fun captureInterceptedRequest(
+        config: SseConfig,
+        interceptorHeaders: Map<String, String>
+    ): okhttp3.mockwebserver.RecordedRequest {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.enqueue(eventStreamResponse(""))
+        server.start()
+        val sse = NitroSse(dispatcher)
+        try {
+            val interceptor = { createResolvedInterceptorPromise(interceptorHeaders) }
+            sse.setup(config.copy(url = server.url("/events").toString()), { _ -> }, interceptor)
+            drainLoopers()
+            sse.start()
+            waitForCondition { server.requestCount >= 1 }
+            return checkNotNull(server.takeRequest(1, java.util.concurrent.TimeUnit.SECONDS))
+        } finally {
+            sse.dispose()
+            drainLoopers()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `onBeforeRequest overrides a static header that differs only in case`() {
+        val request = captureInterceptedRequest(
+            config = createMockConfig().copy(headers = mapOf("authorization" to "Bearer OLD")),
+            interceptorHeaders = mapOf("Authorization" to "Bearer NEW")
+        )
+
+        assertEquals(listOf("Bearer NEW"), request.headers.values("Authorization"))
+    }
+
+    @Test
+    fun `onBeforeRequest overrides a static Content-Type that differs only in case`() {
+        // The POST body takes its media type from the merged map, and that type becomes the header.
+        val request = captureInterceptedRequest(
+            config = createMockConfig().copy(
+                method = HttpMethod.POST,
+                body = "x",
+                headers = mapOf("content-type" to "text/plain")
+            ),
+            interceptorHeaders = mapOf("Content-Type" to "application/xml")
+        )
+
+        assertEquals(listOf("application/xml; charset=utf-8"), request.headers.values("Content-Type"))
     }
 
     @Test
@@ -869,7 +1076,7 @@ class NitroSseCoordinatorTest {
         // 1. Start client
         sse.start()
         drainLoopers()
-        assertTrue("Client should be running", sse.isConnected())
+        assertTrue("Client should be running", sse.isActive())
         assertEquals(SseState.CONNECTING, sse.getState())
 
         // 2. Caller thread calls stop() then immediately start() (e.g. React component re-render)
@@ -879,7 +1086,7 @@ class NitroSseCoordinatorTest {
         // 3. Process dispatcher queue
         drainLoopers()
 
-        assertTrue("Client should remain connected after stop() then immediate start()", sse.isConnected())
+        assertTrue("Client should remain connected after stop() then immediate start()", sse.isActive())
         assertEquals("State should be CONNECTING after stop() then immediate start()", SseState.CONNECTING, sse.getState())
 
         sse.stop()
@@ -977,10 +1184,10 @@ class NitroSseCoordinatorTest {
 
         sse.stop()
 
-        assertFalse("isRunning must be false immediately after stop() returns to caller", sse.isConnected())
+        assertFalse("isRunning must be false immediately after stop() returns to caller", sse.isActive())
 
         drainLoopers()
-        assertFalse(sse.isConnected())
+        assertFalse(sse.isActive())
         assertEquals(10, executedTasks.size)
     }
 
@@ -1007,7 +1214,7 @@ class NitroSseCoordinatorTest {
         sse.connectionDidFail(Exception("Bad Request"), errorResponse, jsonErrorBody, actualReqId)
         drainLoopers()
 
-        assertFalse(sse.isConnected())
+        assertFalse(sse.isActive())
         assertEquals(SseState.FAILED, sse.getState())
 
         val errorEvent = emittedEvents.find { it.type == SseEventType.ERROR }
@@ -1040,7 +1247,7 @@ class NitroSseCoordinatorTest {
         sse.connectionDidFail(Exception("Not Found"), errorResponse, htmlBody, actualReqId)
         drainLoopers()
 
-        assertFalse(sse.isConnected())
+        assertFalse(sse.isActive())
         assertEquals(SseState.FAILED, sse.getState())
 
         val errorEvent = emittedEvents.find { it.type == SseEventType.ERROR }
@@ -1072,7 +1279,7 @@ class NitroSseCoordinatorTest {
         sse.connectionDidFail(invalidContentTypeErr, captivePortalResponse, null, actualReqId)
         drainLoopers()
 
-        assertFalse("Client must not remain connected", sse.isConnected())
+        assertFalse("Client must not remain connected", sse.isActive())
         assertEquals("Client must permanently transition to FAILED state", SseState.FAILED, sse.getState())
         assertEquals(
             "Invalid Content-Type is a server/protocol error (iOS parity), not a parser error",
@@ -1626,7 +1833,7 @@ class NitroSseCoordinatorTest {
 
         val errorEvent = emittedEvents.find { it.type == SseEventType.ERROR }
         assertNotNull("Error event must be emitted on transport timeout", errorEvent)
-        org.junit.Assert.assertNotEquals("Transport timeout must not report 200 statusCode", 200.0, errorEvent?.statusCode ?: 0.0, 0.0)
+        assertNull("Transport timeout must not report a statusCode", errorEvent?.statusCode)
     }
 
     @Test
@@ -1881,7 +2088,7 @@ class NitroSseCoordinatorTest {
         sse.connectionDidFail(null, errorResponse, jsonErrorBody, actualReqId)
         drainLoopers()
 
-        assertFalse(sse.isConnected())
+        assertFalse(sse.isActive())
         assertEquals(SseState.FAILED, sse.getState())
 
         val errorEvent = emittedEvents.find { it.type == SseEventType.ERROR }
@@ -1889,7 +2096,6 @@ class NitroSseCoordinatorTest {
         assertEquals(403.0, errorEvent?.statusCode)
         assertEquals("Auth Error (403) - No interceptor provided. Stopping.", errorEvent?.message)
         assertEquals(jsonErrorBody, errorEvent?.data)
-        assertNull(errorEvent?.parsedData)
         sse.dispose()
         drainLoopers()
     }
@@ -1938,10 +2144,8 @@ class NitroSseCoordinatorTest {
             assertEquals(2, errorEvents.size)
             assertEquals("Auth Error (403) - Retry 1/1. Refreshing token...", errorEvents[0].message)
             assertEquals(jsonErrorBody, errorEvents[0].data)
-            assertNull(errorEvents[0].parsedData)
             assertEquals("Auth Error (403) - Retry limit reached (1). Stopping.", errorEvents[1].message)
             assertEquals(jsonErrorBody, errorEvents[1].data)
-            assertNull(errorEvents[1].parsedData)
             sse.dispose()
             drainLoopers()
         } finally {
@@ -1952,7 +2156,7 @@ class NitroSseCoordinatorTest {
     @Test
     fun testCoordinatorPreservesErrorBodyDataMessagesRetryAndOrderAcrossStatuses() {
         val sse = NitroSse(dispatcher)
-        val config = createMockConfig().copy(maxReconnectAttempts = 10.0, autoParseJSON = true)
+        val config = createMockConfig().copy(maxReconnectAttempts = 10.0)
         val emittedEvents = mutableListOf<SseEvent>()
         val interceptor: () -> Promise<Promise<Map<String, String>>> = {
             createResolvedInterceptorPromise(mapOf("Authorization" to "Bearer fresh"))
@@ -2018,7 +2222,7 @@ class NitroSseCoordinatorTest {
         sse.connectionDidFail(null, createResponse(503, "Service Unavailable"), "Overloaded", "req-503")
         drainLoopers()
 
-        // 8. Empty error body normalizes to null (also verify invalid JSON & HTML with autoParseJSON=true)
+        // 8. Empty error body normalizes to null
         reqIdField.set(sse, "req-403-empty")
         sse.connectionDidFail(null, createResponse(403, "Forbidden"), "", "req-403-empty")
         drainLoopers()
@@ -2029,43 +2233,35 @@ class NitroSseCoordinatorTest {
         assertEquals(401.0, errorEvents[0].statusCode)
         assertEquals("Auth Error (401) - Retry 1/3. Refreshing token...", errorEvents[0].message)
         assertEquals("""{"error":"unauth"}""", errorEvents[0].data)
-        assertNull(errorEvents[0].parsedData)
 
         assertEquals(408.0, errorEvents[1].statusCode)
         assertEquals("Link lost (408)", errorEvents[1].message)
         assertEquals("timeout-body", errorEvents[1].data)
-        assertNull(errorEvents[1].parsedData)
 
         assertEquals(429.0, errorEvents[2].statusCode)
         assertTrue(errorEvents[2].retry!! in 2500.0..3500.0)
         assertEquals(errorEvents[2].retry!!, delayAfter429, 0.01)
         assertTrue(errorEvents[2].message?.startsWith("Retry-After received:") == true)
         assertEquals("""{"error":"retry_after"}""", errorEvents[2].data)
-        assertNull(errorEvents[2].parsedData)
 
         assertEquals(429.0, errorEvents[3].statusCode)
         assertEquals("Rate Limited (429). Retrying with backoff...", errorEvents[3].message)
         assertEquals("""{"error":"rate_limit"}""", errorEvents[3].data)
-        assertNull(errorEvents[3].parsedData)
 
         assertEquals(500.0, errorEvents[4].statusCode)
         assertEquals("Server Error (500): Gateway Down", errorEvents[4].message)
         assertEquals("Gateway Down", errorEvents[4].data)
-        assertNull(errorEvents[4].parsedData)
 
         assertEquals(503.0, errorEvents[5].statusCode)
         assertTrue(errorEvents[5].retry!! in 3500.0..4500.0)
         assertEquals("<html>maintenance</html>", errorEvents[5].data)
-        assertNull(errorEvents[5].parsedData)
 
         assertEquals(503.0, errorEvents[6].statusCode)
         assertEquals("Server Error (503): Overloaded", errorEvents[6].message)
         assertEquals("Overloaded", errorEvents[6].data)
-        assertNull(errorEvents[6].parsedData)
 
         assertEquals(403.0, errorEvents[7].statusCode)
         assertNull(errorEvents[7].data)
-        assertNull(errorEvents[7].parsedData)
 
         sse.dispose()
         drainLoopers()
@@ -2088,8 +2284,7 @@ class NitroSseCoordinatorTest {
             val events1 = mutableListOf<SseEvent>()
             sse1.setup(
                 createMockConfig().copy(
-                    url = server.url("/events").toString(),
-                    autoParseJSON = true
+                    url = server.url("/events").toString()
                 )
             ) { events1.addAll(it) }
             drainLoopers()
@@ -2104,7 +2299,6 @@ class NitroSseCoordinatorTest {
             assertEquals(403.0, err1.statusCode)
             assertEquals("Auth Error (403) - No interceptor provided. Stopping.", err1.message)
             assertEquals(json403, err1.data)
-            assertNull(err1.parsedData)
             server.takeRequest()
             sse1.dispose()
             drainLoopers()
@@ -2239,5 +2433,464 @@ class NitroSseCoordinatorTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    /**
+     * Runs [rounds] sessions (open, [traffic], clean close) through direct delegate calls on the virtual
+     * dispatcher and returns the reconnect delay in ms after each. [afterRounds] may run further sessions.
+     */
+    private fun reconnectDelays(
+        minStableConnectionMs: Double = 60000.0,
+        maxReconnectAttempts: Double = -1.0,
+        maxRetryIntervalMs: Double = 30000.0,
+        rounds: Int = 3,
+        traffic: (NitroSse, String) -> Unit = { _, _ -> },
+        afterRounds: (sse: NitroSse, errors: List<String?>, runSession: () -> Unit) -> Unit = { _, _, _ -> }
+    ): List<Double?> {
+        val sse = NitroSse(dispatcher)
+        val errors = mutableListOf<String?>()
+        sse.setup(
+            createMockConfig().copy(
+                retryIntervalMs = 1000.0,
+                maxRetryIntervalMs = maxRetryIntervalMs,
+                maxReconnectAttempts = maxReconnectAttempts,
+                minStableConnectionMs = minStableConnectionMs
+            )
+        ) { events -> events.filter { it.type == SseEventType.ERROR }.mapTo(errors) { it.message } }
+        detachRealNetwork(sse)
+        drainLoopers()
+        sse.start()
+        drainLoopers()
+
+        val reqIdField = NitroSse::class.java.getDeclaredField("requestId").apply { isAccessible = true }
+        val runSession = {
+            val requestId = reqIdField.get(sse) as String
+            sse.connectionDidOpen(createResponse(200, "OK", "text/event-stream"), requestId)
+            traffic(sse, requestId)
+            sse.connectionDidClose(requestId)
+            drainLoopers()
+        }
+
+        val delays = mutableListOf<Double?>()
+        repeat(rounds) {
+            runSession()
+            assertEquals(SseState.RECONNECTING, sse.getState())
+            val delay = sse.getStats().lastReconnectDelayMs
+            delays.add(delay)
+            assertNull(reqIdField.get(sse))
+            dispatcher.advanceTimeBy(delay!!.toLong())
+            drainLoopers()
+            assertNotNull("The next attempt must start after the recorded delay", reqIdField.get(sse))
+        }
+        assertEquals(emptyList<String?>(), errors)
+        afterRounds(sse, errors, runSession)
+
+        sse.stop()
+        drainLoopers()
+        return delays
+    }
+
+    @Test
+    fun testEmptySessionsBackOffExponentially() {
+        assertEquals(listOf(1000.0, 2000.0, 4000.0), reconnectDelays())
+    }
+
+    @Test
+    fun testCommentOnlySessionsDoNotResetBackoff() {
+        val delays = reconnectDelays(traffic = { sse, id -> sse.connectionDidReceiveComment("ok", id) })
+        assertEquals(listOf(1000.0, 2000.0, 4000.0), delays)
+    }
+
+    @Test
+    fun testADataEventResetsBackoff() {
+        val delays = reconnectDelays(traffic = { sse, id -> sse.connectionDidReceiveMessage(null, null, "hi", id) })
+        assertEquals(listOf(1000.0, 1000.0, 1000.0), delays)
+    }
+
+    @Test
+    fun testMinStableConnectionMs0RestoresResetOnOpen() {
+        assertEquals(listOf(1000.0, 1000.0, 1000.0), reconnectDelays(minStableConnectionMs = 0.0))
+    }
+
+    @Test
+    fun testEmptySessionsCountTowardMaxReconnectAttempts() {
+        reconnectDelays(maxReconnectAttempts = 3.0) { sse, errors, runSession ->
+            runSession() // 4th close
+            assertEquals(SseState.FAILED, sse.getState())
+            assertEquals(listOf("Max reconnection attempts reached (3)."), errors)
+        }
+    }
+
+    @Test
+    fun testEmptySessionsBackOffFromServerRetryUpToMaxRetryIntervalMs() {
+        val delays = reconnectDelays(
+            maxRetryIntervalMs = 12000.0,
+            traffic = { sse, id -> sse.connectionDidReceiveRetry(5000L, id) }
+        )
+        assertEquals(listOf(5000.0, 10000.0, 12000.0), delays)
+    }
+
+    /** Records lifecycle events as `state:connecting`, `open`, `error(http_error)`, ... */
+    private inner class ReasonHarness(
+        config: SseConfig = createMockConfig().copy(retryIntervalMs = 1000.0, maxReconnectAttempts = -1.0),
+        onBeforeRequest: (() -> Promise<Promise<Map<String, String>>>)? = null
+    ) {
+        val sse = NitroSse(dispatcher)
+        val trace = mutableListOf<String>()
+        val events = mutableListOf<SseEvent>()
+        val errors get() = events.filter { it.type == SseEventType.ERROR }
+        private val requestIdField =
+            NitroSse::class.java.getDeclaredField("requestId").apply { isAccessible = true }
+        private val requestId get() = requestIdField.get(sse) as String
+
+        init {
+            sse.setup(config, ::record, onBeforeRequest)
+            detachRealNetwork(sse)
+            drainLoopers()
+            sse.start()
+            drainLoopers()
+        }
+
+        private fun record(events: Array<SseEvent>) {
+            this.events.addAll(events)
+            events.filter { it.type != SseEventType.MESSAGE && it.type != SseEventType.HEARTBEAT }.mapTo(trace) {
+                val state = it.state?.let { state -> ":${state.name.lowercase()}" }.orEmpty()
+                val reason = it.reason?.let { reason -> "(${reason.name.lowercase()})" }.orEmpty()
+                "${it.type.name.lowercase()}$state$reason"
+            }
+        }
+
+        fun open() {
+            sse.connectionDidOpen(createResponse(200, "OK", "text/event-stream"), requestId)
+            drainLoopers()
+        }
+
+        fun message(data: String) {
+            sse.connectionDidReceiveMessage(null, null, data, requestId)
+            drainLoopers()
+        }
+
+        fun fail(t: Throwable?, response: Response? = null) {
+            sse.connectionDidFail(t, response, null, requestId)
+            drainLoopers()
+        }
+
+        fun close() {
+            sse.connectionDidClose(requestId)
+            drainLoopers()
+        }
+
+        fun reconnect() {
+            dispatcher.advanceTimeBy(sse.getStats().lastReconnectDelayMs!!.toLong())
+            drainLoopers()
+        }
+
+        fun finish() {
+            sse.dispose()
+            drainLoopers()
+        }
+    }
+
+    @Test
+    fun `read timeout reports read_timeout and never emits stale`() {
+        val harness = ReasonHarness()
+        harness.open()
+        harness.fail(java.net.SocketTimeoutException("timeout"))
+
+        assertEquals(
+            listOf(
+                "state:connecting",
+                "state:open",
+                "open",
+                "error(read_timeout)",
+                "state:reconnecting(read_timeout)"
+            ),
+            harness.trace
+        )
+        harness.finish()
+    }
+
+    @Test
+    fun `connect timeout reports connect_timeout`() {
+        val harness = ReasonHarness()
+        harness.fail(java.net.SocketTimeoutException("timeout"))
+
+        assertEquals(
+            listOf("state:connecting", "error(connect_timeout)", "state:reconnecting(connect_timeout)"),
+            harness.trace
+        )
+        harness.finish()
+    }
+
+    @Test
+    fun `connect timeout after an earlier open session reports connect_timeout`() {
+        val harness = ReasonHarness()
+        harness.open()
+        harness.fail(java.net.SocketTimeoutException("timeout"))
+        harness.reconnect()
+        harness.trace.clear()
+        harness.fail(java.net.SocketTimeoutException("timeout"))
+
+        assertEquals(
+            listOf("error(connect_timeout)", "state:reconnecting(connect_timeout)"),
+            harness.trace
+        )
+        harness.finish()
+    }
+
+    @Test
+    fun `clean close reports server_closed without an error event`() {
+        val harness = ReasonHarness()
+        harness.open()
+        harness.close()
+
+        assertEquals(
+            listOf("state:connecting", "state:open", "open", "state:reconnecting(server_closed)"),
+            harness.trace
+        )
+        harness.finish()
+    }
+
+    @Test
+    fun `fatal 404 reports http_error on error and failed`() {
+        val harness = ReasonHarness()
+        harness.fail(null, createResponse(404, "Not Found"))
+
+        assertEquals(
+            listOf("state:connecting", "error(http_error)", "state:failed(http_error)"),
+            harness.trace
+        )
+        harness.finish()
+    }
+
+    @Test
+    fun `auth limit reports auth_limit`() {
+        val harness = ReasonHarness(
+            createMockConfig().copy(retryIntervalMs = 1000.0, maxAuthRetries = 1.0),
+            { createResolvedInterceptorPromise(emptyMap()) }
+        )
+        harness.fail(null, createResponse(401, "Unauthorized"))
+        harness.reconnect()
+        harness.fail(null, createResponse(401, "Unauthorized"))
+
+        assertEquals(
+            listOf(
+                "state:connecting",
+                "error(auth_error)",
+                "state:reconnecting(auth_error)",
+                "error(auth_limit)",
+                "state:failed(auth_limit)"
+            ),
+            harness.trace
+        )
+        harness.finish()
+    }
+
+    @Test
+    fun `restart carries no reason`() {
+        val harness = ReasonHarness()
+        harness.open()
+        harness.trace.clear()
+        harness.sse.restart()
+        drainLoopers()
+
+        assertEquals(listOf("state:reconnecting"), harness.trace)
+        harness.finish()
+    }
+
+    @Test
+    fun `reason follows the latest failure while reconnecting`() {
+        val harness = ReasonHarness()
+        harness.fail(null, createResponse(503, "Service Unavailable"))
+        harness.reconnect()
+        harness.fail(java.io.IOException("reset"))
+
+        // Android does not report CONNECTING between automatic attempts.
+        assertEquals(
+            listOf(
+                "state:connecting",
+                "error(http_error)",
+                "state:reconnecting(http_error)",
+                "error(network_error)",
+                "state:reconnecting(network_error)"
+            ),
+            harness.trace
+        )
+        harness.finish()
+    }
+
+    @Test
+    fun `interceptor failure updates the reason while reconnecting`() {
+        var calls = 0
+        val harness = ReasonHarness(
+            createMockConfig().copy(retryIntervalMs = 1000.0),
+            {
+                calls++
+                check(calls == 1) { "token refresh failed" }
+                createResolvedInterceptorPromise(emptyMap())
+            }
+        )
+        harness.fail(null, createResponse(503, "Service Unavailable"))
+        harness.reconnect()
+
+        assertEquals(
+            listOf(
+                "state:connecting",
+                "error(http_error)",
+                "state:reconnecting(http_error)",
+                "error(interceptor_error)",
+                "state:reconnecting(interceptor_error)"
+            ),
+            harness.trace
+        )
+        harness.finish()
+    }
+
+    @Test
+    fun `repeated failures with the same reason do not repeat the state event`() {
+        val harness = ReasonHarness()
+        harness.fail(java.io.IOException("reset"))
+        harness.reconnect()
+        harness.fail(java.io.IOException("reset"))
+
+        assertEquals(
+            listOf(
+                "state:connecting",
+                "error(network_error)",
+                "state:reconnecting(network_error)",
+                "error(network_error)"
+            ),
+            harness.trace
+        )
+        harness.finish()
+    }
+
+    @Test
+    fun `restart while reconnecting lets the same reason be reported again`() {
+        val harness = ReasonHarness()
+        harness.fail(java.io.IOException("reset"))
+        assertEquals(
+            listOf("state:connecting", "error(network_error)", "state:reconnecting(network_error)"),
+            harness.trace
+        )
+
+        harness.trace.clear()
+        harness.sse.restart()
+        drainLoopers()
+        assertEquals("restart() itself must not emit a state event", emptyList<String>(), harness.trace)
+        harness.fail(java.io.IOException("reset"))
+        assertEquals(listOf("error(network_error)", "state:reconnecting(network_error)"), harness.trace)
+        harness.finish()
+    }
+
+    @Test
+    fun `max reconnect attempts reports max_reconnect_attempts`() {
+        val harness = ReasonHarness(createMockConfig().copy(maxReconnectAttempts = 0.0))
+        harness.fail(null, createResponse(500, "Internal Server Error"))
+
+        assertEquals(
+            listOf(
+                "state:connecting",
+                "error(http_error)",
+                "error(max_reconnect_attempts)",
+                "state:failed(max_reconnect_attempts)"
+            ),
+            harness.trace
+        )
+        harness.finish()
+    }
+
+    @Test
+    fun `interceptor failures report interceptor_error, then auth_limit`() {
+        val harness = ReasonHarness(
+            createMockConfig().copy(retryIntervalMs = 1000.0, maxAuthRetries = 1.0),
+            { throw IllegalStateException("token refresh failed") }
+        )
+        harness.reconnect()
+
+        assertEquals(
+            listOf(
+                "state:connecting",
+                "error(interceptor_error)",
+                "state:reconnecting(interceptor_error)",
+                "error(auth_limit)",
+                "state:failed(auth_limit)"
+            ),
+            harness.trace
+        )
+        harness.finish()
+    }
+
+    @Test
+    fun `an unsupported URL reports invalid_config`() {
+        val harness = ReasonHarness(createMockConfig().copy(url = "ftp://localhost/events"))
+
+        assertEquals(
+            listOf("state:connecting", "error(invalid_config)", "state:failed(invalid_config)"),
+            harness.trace
+        )
+        harness.finish()
+    }
+
+    @Test
+    fun `message events carry no statusCode`() {
+        val harness = ReasonHarness()
+        harness.open()
+        harness.message("hi")
+
+        val messages = harness.events.filter { it.type == SseEventType.MESSAGE }
+        assertEquals(listOf("hi"), messages.map { it.data })
+        assertNull(messages.single().statusCode)
+        harness.finish()
+    }
+
+    @Test
+    fun `errors without an HTTP response carry no statusCode`() {
+        // onBeforeRequest fails: first a retry, then the auth limit.
+        val rejecting = ReasonHarness(
+            createMockConfig().copy(retryIntervalMs = 1000.0, maxAuthRetries = 1.0),
+            { throw IllegalStateException("token refresh failed") }
+        )
+        rejecting.reconnect()
+        assertEquals(
+            listOf(SseEventReason.INTERCEPTOR_ERROR, SseEventReason.AUTH_LIMIT),
+            rejecting.errors.map { it.reason }
+        )
+        assertEquals(listOf(null, null), rejecting.errors.map { it.statusCode })
+        rejecting.finish()
+
+        val invalidUrl = ReasonHarness(createMockConfig().copy(url = "ftp://localhost/events"))
+        assertEquals(listOf(SseEventReason.INVALID_CONFIG), invalidUrl.errors.map { it.reason })
+        assertEquals(listOf(null), invalidUrl.errors.map { it.statusCode })
+        invalidUrl.finish()
+    }
+
+    @Test
+    fun `http errors keep their statusCode`() {
+        val harness = ReasonHarness()
+        harness.fail(null, createResponse(404, "Not Found"))
+
+        assertEquals(listOf(404.0), harness.errors.map { it.statusCode })
+        harness.finish()
+    }
+
+    @Test
+    fun `invalid content type keeps the response statusCode`() {
+        val harness = ReasonHarness()
+        harness.fail(InvalidContentTypeException("text/plain"), createResponse(200, "OK", "text/plain"))
+
+        assertEquals(listOf(SseEventReason.INVALID_RESPONSE), harness.errors.map { it.reason })
+        assertEquals(listOf(200.0), harness.errors.map { it.statusCode })
+        harness.finish()
+    }
+
+    @Test
+    fun `transport errors carry no statusCode`() {
+        val harness = ReasonHarness()
+        harness.fail(java.io.IOException("Proxy connection failed"))
+
+        assertEquals(listOf(SseEventReason.NETWORK_ERROR), harness.errors.map { it.reason })
+        assertEquals(listOf(null), harness.errors.map { it.statusCode })
+        harness.finish()
     }
 }

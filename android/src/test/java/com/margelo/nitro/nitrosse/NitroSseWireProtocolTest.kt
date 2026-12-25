@@ -64,7 +64,6 @@ class NitroSseWireProtocolTest {
             3.0,
             3.0,
             false,
-            false,
             null
         )
     }
@@ -98,6 +97,7 @@ class NitroSseWireProtocolTest {
             }
         }
 
+        sse.setHeartbeatEventsEnabled(true)
         sse.start()
         val startTime = System.currentTimeMillis()
         while (System.currentTimeMillis() - startTime < 3000 && latch.count > 0) {

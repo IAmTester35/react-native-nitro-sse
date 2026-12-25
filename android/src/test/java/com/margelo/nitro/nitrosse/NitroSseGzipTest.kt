@@ -126,7 +126,6 @@ class NitroSseGzipTest {
             -1.0,
             3.0,
             false,
-            false,
             null
         )
 
@@ -172,7 +171,6 @@ class NitroSseGzipTest {
             0.5,
             -1.0,
             3.0,
-            true,
             false,
             null
         )

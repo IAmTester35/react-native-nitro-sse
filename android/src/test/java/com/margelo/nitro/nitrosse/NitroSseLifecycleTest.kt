@@ -45,7 +45,6 @@ class NitroSseLifecycleTest {
             -1.0,
             3.0,
             false,
-            false,
             null
         )
     }
@@ -68,7 +67,7 @@ class NitroSseLifecycleTest {
         sse.start()
         dispatcher.executePending()
 
-        assertTrue(sse.isConnected())
+        assertTrue(sse.isActive())
 
         // Simulate runtime teardown during interceptor execution
         val handleInterceptorErrorMethod = NitroSse::class.java.getDeclaredMethod(
@@ -87,7 +86,7 @@ class NitroSseLifecycleTest {
         dispatcher.executePending()
 
         // Verify full dispose was called
-        assertFalse("Stream must be stopped", sse.isConnected())
+        assertFalse("Stream must be stopped", sse.isActive())
         assertNull("NetworkMonitor must be nullified/stopped", networkMonitorField.get(sse))
 
         val lifecycleManagerField = NitroSse::class.java.getDeclaredField("lifecycleManager")
@@ -112,7 +111,7 @@ class NitroSseLifecycleTest {
         sse.start()
         dispatcher.executePending()
 
-        assertTrue(sse.isConnected())
+        assertTrue(sse.isActive())
 
         // Simulate runtime teardown during buffer onFlush
         val handleFlushErrorMethod = NitroSse::class.java.getDeclaredMethod(
@@ -125,7 +124,7 @@ class NitroSseLifecycleTest {
         handleFlushErrorMethod.invoke(sse, flushException)
         dispatcher.executePending()
 
-        assertFalse("Stream must be stopped on flush error", sse.isConnected())
+        assertFalse("Stream must be stopped on flush error", sse.isActive())
         assertNull("NetworkMonitor must be cleaned up", networkMonitorField.get(sse))
     }
 

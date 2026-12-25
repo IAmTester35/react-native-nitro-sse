@@ -48,7 +48,8 @@ class NitroSseLogicTest {
             retryIntervalMs = 1000.0,
             maxRetryIntervalMs = 30000.0,
             jitterFactor = 0.5,
-            maxReconnectAttempts = -1
+            maxReconnectAttempts = -1,
+            minStableConnectionMs = 10000.0
         )
 
         // Attempt 0 (Base 1.0s): Jitter factor 0.5 constrains expected delay within [500ms, 1500ms]
@@ -71,7 +72,7 @@ class NitroSseLogicTest {
     @Test
     fun testServerRetryIsCappedByMaxRetryIntervalOnCleanClose() {
         val strategy = SseReconnectStrategy()
-        strategy.configure(1000.0, 30000.0, 0.0, -1)
+        strategy.configure(1000.0, 30000.0, 0.0, -1, 10000.0)
 
         strategy.updateRetryInterval(120_000.0)
         assertEquals(30_000L, strategy.nextDelay(isError = false))
@@ -88,7 +89,7 @@ class NitroSseLogicTest {
     @Test
     fun testServerRetryCapAppliesBeforeJitter() {
         val strategy = SseReconnectStrategy()
-        strategy.configure(1000.0, 30000.0, 0.5, -1)
+        strategy.configure(1000.0, 30000.0, 0.5, -1, 10000.0)
         strategy.updateRetryInterval(Long.MAX_VALUE.toDouble())
         repeat(50) {
             val delay = strategy.nextDelay(isError = false)
@@ -104,7 +105,8 @@ class NitroSseLogicTest {
             retryIntervalMs = 1000.0,
             maxRetryIntervalMs = 30000.0,
             jitterFactor = 0.0,
-            maxReconnectAttempts = 3
+            maxReconnectAttempts = 3,
+            minStableConnectionMs = 10000.0
         )
 
         assertFalse(strategy.hasReachedMaxAttempts())
@@ -124,7 +126,8 @@ class NitroSseLogicTest {
             retryIntervalMs = 1000.0,
             maxRetryIntervalMs = 30000.0,
             jitterFactor = 0.0,
-            maxReconnectAttempts = 3
+            maxReconnectAttempts = 3,
+            minStableConnectionMs = 10000.0
         )
 
         strategy.nextDelay(isError = true)
@@ -143,7 +146,8 @@ class NitroSseLogicTest {
             retryIntervalMs = 1000.0,
             maxRetryIntervalMs = 30000.0,
             jitterFactor = 0.0,
-            maxReconnectAttempts = 2
+            maxReconnectAttempts = 2,
+            minStableConnectionMs = 10000.0
         )
 
         assertEquals(0, strategy.currentReconnectAttempts)
@@ -157,6 +161,64 @@ class NitroSseLogicTest {
         strategy.reset()
         assertEquals(0, strategy.currentReconnectAttempts)
         assertFalse(strategy.hasReachedMaxAttempts())
+    }
+
+    private fun stableSessionStrategy(minStableConnectionMs: Double) =
+        SseReconnectStrategy().apply { configure(1000.0, 30000.0, 0.0, -1, minStableConnectionMs) }
+
+    @Test
+    fun testSettleSessionResetsBackoffOnlyForStableSessions() {
+        val strategy = stableSessionStrategy(10000.0)
+
+        assertFalse("Never opened", strategy.settleSession(0L))
+        assertEquals(1000L, strategy.nextDelay(isError = true))
+        assertEquals(2000L, strategy.nextDelay(isError = true))
+
+        strategy.markSessionOpened(100_000L)
+        assertTrue(strategy.hasOpenSession)
+        assertFalse("9,999 ms without data", strategy.settleSession(109_999L))
+        assertFalse(strategy.hasOpenSession)
+        assertEquals("Counter kept", 4000L, strategy.nextDelay(isError = true))
+
+        strategy.markSessionOpened(200_000L)
+        assertTrue("Exactly 10,000 ms", strategy.settleSession(210_000L))
+        assertEquals("Counter reset", 1000L, strategy.nextDelay(isError = true))
+        assertEquals(2000L, strategy.nextDelay(isError = true))
+
+        strategy.markSessionOpened(300_000L)
+        strategy.markDataReceived()
+        assertTrue("Data makes the session stable immediately", strategy.settleSession(300_001L))
+        assertEquals(1000L, strategy.nextDelay(isError = true))
+
+        assertFalse("Settle consumed the session", strategy.settleSession(999_999L))
+        strategy.markDataReceived() // no-op without an open session
+        assertFalse(strategy.settleSession(0L))
+        strategy.markSessionOpened(400_000L)
+        assertFalse("The no-op must not leak into the next session", strategy.settleSession(400_001L))
+
+        strategy.markSessionOpened(500_000L)
+        strategy.markDataReceived()
+        strategy.reset()
+        assertFalse(strategy.hasOpenSession)
+        assertFalse("reset() clears the session marks", strategy.settleSession(999_999L))
+    }
+
+    @Test
+    fun testSettleSessionTreatsEveryOpenedSessionAsStableWhenMinStableConnectionMsIsZero() {
+        val strategy = stableSessionStrategy(0.0)
+        strategy.markSessionOpened(5L)
+        assertTrue(strategy.settleSession(5L))
+    }
+
+    @Test
+    fun testInvalidMinStableConnectionMsFallsBackTo10000() {
+        for (value in listOf(Double.NaN, -1.0, Double.POSITIVE_INFINITY)) {
+            val strategy = stableSessionStrategy(value)
+            strategy.markSessionOpened(0L)
+            assertFalse("value: $value", strategy.settleSession(9_999L))
+            strategy.markSessionOpened(0L)
+            assertTrue("value: $value", strategy.settleSession(10_000L))
+        }
     }
 
     @Test
@@ -212,7 +274,8 @@ class NitroSseLogicTest {
             retryIntervalMs = 5000.0,
             maxRetryIntervalMs = 1000.0,
             jitterFactor = 0.0,
-            maxReconnectAttempts = -1
+            maxReconnectAttempts = -1,
+            minStableConnectionMs = 10000.0
         )
         val delay = strategy.nextDelay(isError = true)
         assertTrue("Delay $delay should be <= 1000", delay <= 1000)
@@ -225,7 +288,8 @@ class NitroSseLogicTest {
             retryIntervalMs = Double.NaN,
             maxRetryIntervalMs = Double.POSITIVE_INFINITY,
             jitterFactor = 2.5,
-            maxReconnectAttempts = -50
+            maxReconnectAttempts = -50,
+            minStableConnectionMs = 10000.0
         )
         val delay = strategy.nextDelay(isError = true)
         assertTrue("Delay $delay should fall back to finite default >= 500", delay >= 500)
@@ -235,14 +299,15 @@ class NitroSseLogicTest {
             retryIntervalMs = 1000.0,
             maxRetryIntervalMs = 30000.0,
             jitterFactor = -0.5,
-            maxReconnectAttempts = -1
+            maxReconnectAttempts = -1,
+            minStableConnectionMs = 10000.0
         )
         assertTrue("Explicit maxReconnectAttempts = -1 should be preserved", !strategy.hasReachedMaxAttempts())
 
         val dispatcher = TestSseDispatcher()
         val buffer = SseEventBuffer(onFlush = {}, dispatcher = dispatcher)
         buffer.configure(batchingIntervalMs = Double.NaN, maxBufferSize = -10)
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", null, "1", "message", null, 200.0, null, null)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null)
         buffer.push(mockEvent)
         dispatcher.executePending()
     }
@@ -276,7 +341,7 @@ class NitroSseLogicTest {
 
         buffer.configure(batchingIntervalMs = 10000.0, maxBufferSize = 3)
 
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", null, "1", "message", null, 200.0, null, null)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null)
 
         // Pushing events under max capacity should hold events without flushing
         buffer.push(mockEvent)
@@ -297,7 +362,7 @@ class NitroSseLogicTest {
         val buffer = SseEventBuffer(onFlush = { events -> flushedBatches.add(events) }, dispatcher = dispatcher)
         buffer.configure(batchingIntervalMs = 1000.0, maxBufferSize = 15000)
 
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", null, "1", "message", null, 200.0, null, null)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null)
 
         repeat(10_000) { buffer.push(mockEvent) }
         dispatcher.executePending()
@@ -319,7 +384,7 @@ class NitroSseLogicTest {
         
         buffer.configure(batchingIntervalMs = 50.0, maxBufferSize = 10)
         
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", null, "1", "message", null, 200.0, null, null)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null)
         buffer.push(mockEvent)
         buffer.push(mockEvent)
         
@@ -342,7 +407,7 @@ class NitroSseLogicTest {
 
         buffer.configure(batchingIntervalMs = 10000.0, maxBufferSize = 5)
 
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", null, "1", "message", null, 200.0, null, null)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null)
 
         buffer.push(mockEvent)
         buffer.push(mockEvent)
@@ -366,9 +431,9 @@ class NitroSseLogicTest {
 
         buffer.configure(batchingIntervalMs = 0.0, maxBufferSize = 1000)
 
-        val mockEvent1 = SseEvent(SseEventType.MESSAGE, "test1", null, "1", "message", null, 200.0, null, null)
-        val mockEvent2 = SseEvent(SseEventType.MESSAGE, "test2", null, "2", "message", null, 200.0, null, null)
-        val mockEvent3 = SseEvent(SseEventType.MESSAGE, "test3", null, "3", "message", null, 200.0, null, null)
+        val mockEvent1 = SseEvent(SseEventType.MESSAGE, "test1", "1", "message", null, null, null, null, null)
+        val mockEvent2 = SseEvent(SseEventType.MESSAGE, "test2", "2", "message", null, null, null, null, null)
+        val mockEvent3 = SseEvent(SseEventType.MESSAGE, "test3", "3", "message", null, null, null, null, null)
 
         buffer.push(mockEvent1)
         buffer.push(mockEvent2)
@@ -388,7 +453,7 @@ class NitroSseLogicTest {
 
         buffer.configure(batchingIntervalMs = 1000.0, maxBufferSize = 2)
 
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", null, "1", "message", null, 200.0, null, null)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null)
         buffer.push(mockEvent)
         buffer.push(mockEvent) // should flush immediately because maxBufferSize is reached, no dispatcher
         
@@ -409,7 +474,7 @@ class NitroSseLogicTest {
         for (i in 0 until 10) {
             val t = Thread {
                 for (j in 0 until 100) {
-                    val mockEvent = SseEvent(SseEventType.MESSAGE, "test-$i-$j", null, "1", "message", null, 200.0, null, null)
+                    val mockEvent = SseEvent(SseEventType.MESSAGE, "test-$i-$j", "1", "message", null, null, null, null, null)
                     buffer.push(mockEvent)
                 }
             }
@@ -566,12 +631,12 @@ class NitroSseLogicTest {
     fun testReconnectStrategyOverflowWithZeroAndNonZeroRetryIntervalNeverReturnsInvalidDelay() {
         val strategy = SseReconnectStrategy()
 
-        strategy.configure(0.0, 30000.0, 0.5, -1)
+        strategy.configure(0.0, 30000.0, 0.5, -1, 10000.0)
         for (i in 0 until 1030) {
             assertEquals("Attempt $i with retryIntervalMs=0 must clamp to 1000ms", 1000L, strategy.nextDelay(true))
         }
 
-        strategy.configure(1000.0, 30000.0, 0.0, -1)
+        strategy.configure(1000.0, 30000.0, 0.0, -1, 10000.0)
         for (i in 0 until 1030) {
             val delay = strategy.nextDelay(true)
             assertTrue("Attempt $i delay ($delay) must stay within [1000, 30000]", delay in 1000L..30000L)
