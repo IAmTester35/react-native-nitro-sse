@@ -54,10 +54,11 @@
     "test:android": "(cd example/android && ./gradlew :react-native-nitro-sse:testDebugUnitTest)",
     "test:ios": "(cd example/ios && xcodebuild test -workspace NitroSseExample.xcworkspace -scheme NitroSse-Unit-Tests -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 16e')",
     "test:native": "yarn test:android && yarn test:ios",
-    "ci": "yarn lint && yarn typecheck && yarn knip && yarn jscpd && yarn test && yarn prepare && (cd example/ios && pod install) && bash scripts/check-native.sh && yarn test:native && yarn turbo run build:android build:ios && node -e \"console.log('Everything \\x1b[1;32msuccessful\\x1b[0m')\"",
+    "ci": "yarn lint && yarn typecheck && yarn knip && yarn jscpd && yarn test && yarn prepare && yarn check:esm && (cd example/ios && pod install) && bash scripts/check-native.sh && yarn test:native && yarn turbo run build:android build:ios && node -e \"console.log('Everything \\x1b[1;32msuccessful\\x1b[0m')\"",
     "server": "node example/script/sse-server.mjs",
     "bench:server": "node example/script/sse-benchmark-server.mjs",
-    "lint": "eslint \"**/*.{js,ts,tsx}\""
+    "lint": "eslint \"**/*.{js,ts,tsx}\"",
+    "check:esm": "node scripts/check-esm-entry.mjs"
   },
   "keywords": [
     "react-native",
