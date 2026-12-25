@@ -156,8 +156,8 @@ const server = http.createServer((req, res) => {
                 ? `${fmt(r.throughput)} ± ${r.stdDev.throughput}`
                 : fmt(r.throughput);
               const latAvgStr = r.latency
-                ? (r.latency.stdDevMs || r.stdDev?.latencyAvgMs)
-                  ? `${r.latency.avgMs} ± ${r.latency.stdDevMs || r.stdDev?.latencyAvgMs} ms`
+                ? r.stdDev?.latencyAvgMs
+                  ? `${r.latency.avgMs} ± ${r.stdDev.latencyAvgMs} ms`
                   : `${r.latency.avgMs} ms`
                 : '-';
               return {
