@@ -3,20 +3,24 @@ import { NitroSseClient } from './NitroSseClient';
 import { FetchSseDriver } from './FetchSseDriver';
 import { NitroSseModuleNotFoundError } from './NitroSseError';
 import { createNitroSse as createNativeNitroSse } from './createNitroSse.native';
-import type { SseClient } from './SseInterface';
+import type { SseClient, SseClientOptions } from './SseInterface';
 
 /**
- * Creates a high-performance SSE client that supports typed event listeners (`addEventListener`) and legacy batching.
+ * Creates and configures an SSE client with typed event listeners (`addEventListener`) and an optional
+ * `onBatch` callback. Does not start it.
  *
+ * @param options Connection config and JS-only options (`onBeforeRequest`, `onBatch`, `autoParseJSON`,
+ *   `namedEventDispatch`).
  * @returns An SseClient instance wrapping the native NitroSse implementation, or FetchSseDriver on Web.
  * @throws {NitroSseModuleNotFoundError} If the native NitroSse module cannot be found on iOS/Android.
+ * @throws {NitroSseValidationError} If `options` are invalid.
  */
-export function createNitroSse(): SseClient {
+export function createNitroSse(options: SseClientOptions): SseClient {
   try {
-    return createNativeNitroSse();
+    return createNativeNitroSse(options);
   } catch (error) {
     if (Platform.OS === 'web' && error instanceof NitroSseModuleNotFoundError) {
-      return new NitroSseClient(new FetchSseDriver());
+      return new NitroSseClient(new FetchSseDriver(), options);
     }
     throw error;
   }

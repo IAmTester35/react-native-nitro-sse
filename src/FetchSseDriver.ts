@@ -3,12 +3,11 @@ import type {
   SseConfig,
   SseDisconnectReason,
   SseEvent,
+  SseEventReason,
   SseState,
   SseStats,
 } from './SseInterface';
 import { SseEventParser, type SseEventParserDelegate } from './SseEventParser';
-import { MockSseEngine } from './MockSseEngine';
-import type { AnyMap } from 'react-native-nitro-modules';
 
 declare const window: any;
 
@@ -47,6 +46,8 @@ const HARD_MAX_BUFFER_SIZE = 10_000;
 const MAX_ERROR_BODY_BYTES = 8192;
 /** Maximum characters of error body preview included in `event.message` (`event.data` retains the full 8KB body). */
 const MAX_ERROR_MESSAGE_BODY_CHARS = 256;
+/** Attempts in a row without a settled request before each further one first yields to the event loop. */
+const MAX_UNPACED_ATTEMPTS = 20;
 
 function formatErrorBodyPreview(errorBody?: string): string | undefined {
   const trimmed = errorBody?.trim();
@@ -54,6 +55,35 @@ function formatErrorBodyPreview(errorBody?: string): string | undefined {
   return trimmed.length > MAX_ERROR_MESSAGE_BODY_CHARS
     ? `${trimmed.slice(0, MAX_ERROR_MESSAGE_BODY_CHARS)}…`
     : trimmed;
+}
+
+/** `base` with `overrides` on top. Header names are case-insensitive, so a match in any casing is replaced. */
+function overlayHeaders(
+  base: Record<string, string>,
+  overrides: Record<string, string>
+): Record<string, string> {
+  const replaced = new Set(
+    Object.keys(overrides ?? {}).map((name) => name.toLowerCase())
+  );
+  const kept = Object.entries(base).filter(
+    ([name]) => !replaced.has(name.toLowerCase())
+  );
+  return { ...Object.fromEntries(kept), ...overrides };
+}
+
+/** Why the platform refuses to build a request with these headers, or `undefined` if it accepts them. */
+function describeInvalidHeaders(
+  headers: Record<string, string>
+): string | undefined {
+  if (typeof Headers !== 'function') return undefined;
+  try {
+    // Constructed only for its validation of names and values.
+    // eslint-disable-next-line no-new
+    new Headers(headers);
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 function resolveMaxBufferSize(val: unknown): number {
@@ -72,12 +102,17 @@ class SseReconnectStrategy {
   private _maxRetryInterval = 30.0;
   private _jitterFactor = 0.5;
   private _maxReconnectAttempts = -1;
+  private _minStableConnectionMs = 10000;
+
+  /** The session currently open; consumed by settleSession(). */
+  private _session?: { openedAtMs: number; receivedData: boolean };
 
   configure(
     retryIntervalMs?: number,
     maxRetryIntervalMs?: number,
     jitterFactor?: number,
-    maxReconnectAttempts?: number
+    maxReconnectAttempts?: number,
+    minStableConnectionMs?: number
   ): void {
     if (isValidNonNegative(retryIntervalMs)) {
       this._retryInterval = retryIntervalMs / 1000.0;
@@ -102,6 +137,12 @@ class SseReconnectStrategy {
     } else {
       this._maxReconnectAttempts = -1;
     }
+
+    if (isValidNonNegative(minStableConnectionMs)) {
+      this._minStableConnectionMs = minStableConnectionMs;
+    } else {
+      this._minStableConnectionMs = 10000;
+    }
   }
 
   get maxReconnectAttempts(): number {
@@ -119,12 +160,22 @@ class SseReconnectStrategy {
 
   nextDelayMs(isError: boolean): number {
     this._currentReconnectAttempts++;
-    const base = isError
-      ? Math.min(
-          this._retryInterval * Math.pow(2.0, this._backoffCounter++),
-          this._maxRetryInterval
-        )
-      : Math.min(this._retryInterval, this._maxRetryInterval);
+    let base: number;
+    if (isError) {
+      if (this._retryInterval <= 0) {
+        // 0 * 2^n becomes NaN once 2^n overflows to Infinity.
+        base = 0;
+      } else {
+        const rawBase =
+          this._retryInterval * Math.pow(2.0, this._backoffCounter);
+        base = Number.isFinite(rawBase)
+          ? Math.min(rawBase, this._maxRetryInterval)
+          : this._maxRetryInterval;
+      }
+      this._backoffCounter++;
+    } else {
+      base = Math.min(this._retryInterval, this._maxRetryInterval);
+    }
 
     const randomFactor =
       1.0 - this._jitterFactor + Math.random() * (2 * this._jitterFactor);
@@ -136,9 +187,43 @@ class SseReconnectStrategy {
     return Math.min(Math.max(ms, 1000.0), MAX_TIMER_MS);
   }
 
+  get hasOpenSession(): boolean {
+    return this._session !== undefined;
+  }
+
+  markSessionOpened(nowMs: number): void {
+    this._session = { openedAtMs: nowMs, receivedData: false };
+  }
+
+  /** Records a data event; comments, `retry:` and lone `id:` fields do not count. No-op without an open session. */
+  markDataReceived(): void {
+    if (this._session) {
+      this._session.receivedData = true;
+    }
+  }
+
+  /**
+   * Ends the current session. Resets the backoff and attempt counters if it proved stable: it received
+   * data or stayed open for `minStableConnectionMs`. Returns whether it was stable.
+   */
+  settleSession(nowMs: number): boolean {
+    const session = this._session;
+    this._session = undefined;
+    const stable =
+      session !== undefined &&
+      (session.receivedData ||
+        nowMs - session.openedAtMs >= this._minStableConnectionMs);
+    if (stable) {
+      this.reset();
+    }
+    return stable;
+  }
+
+  /** Clears the backoff exponent, the attempt counter and any open session. */
   reset(): void {
     this._backoffCounter = 0;
     this._currentReconnectAttempts = 0;
+    this._session = undefined;
   }
 
   updateRetryInterval(retryMs: number): void {
@@ -160,9 +245,13 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
   private _isRunning = false;
   private _isReconnecting = false;
   private _lastProcessedId?: string;
-  private _dynamicHeaders: Record<string, string> = {};
+  /** Static request headers, replaced wholesale by setHeaders(); read when each request is built. */
+  private _staticHeaders: Record<string, string> = {};
+  private _heartbeatEventsEnabled = false;
   private _consecutiveAuthErrors = 0;
   private _connectionAttemptVersion = 0;
+  /** Attempts since a request last settled; see `MAX_UNPACED_ATTEMPTS`. */
+  private _unpacedAttempts = 0;
 
   private _abortController?: AbortController;
   private _activeReader?: ReadableStreamDefaultReader<Uint8Array>;
@@ -173,6 +262,9 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
   private _reconnectTimer?: ReturnType<typeof setTimeout>;
   private _batchTimer?: ReturnType<typeof setTimeout>;
   private _batchBuffer: SseEvent[] = [];
+  /** Flushed batches waiting for `_deliverBatches()`, oldest first. */
+  private _pendingBatches: SseEvent[][] = [];
+  private _isDelivering = false;
 
   private _wasRunningBeforeNetworkLoss = false;
   private _reconnectStrategy = new SseReconnectStrategy();
@@ -219,7 +311,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
   ): void {
     this._config = config;
     this._onBeforeRequest = onBeforeRequest;
-    this._dynamicHeaders = {};
+    this._staticHeaders = config.headers ?? {};
     this._wasRunningBeforeNetworkLoss = false;
 
     this._lastProcessedId = findLastEventIdHeader(config.headers);
@@ -228,7 +320,8 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       config.retryIntervalMs,
       config.maxRetryIntervalMs,
       config.jitterFactor,
-      config.maxReconnectAttempts
+      config.maxReconnectAttempts,
+      config.minStableConnectionMs
     );
 
     if (config.monitorNetwork !== false) {
@@ -276,6 +369,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     }
     this._wasRunningBeforeNetworkLoss = false;
     this._stopInternal(true);
+    this._deliverBatches();
   }
 
   restart(): void {
@@ -289,17 +383,16 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     this._isReconnecting = true;
     this._consecutiveAuthErrors = 0;
     this._reconnectStrategy.reset();
-    this._connectionAttemptVersion++;
+    const attemptVersion = ++this._connectionAttemptVersion;
     this._updateState('reconnecting');
-    this._establishConnection(this._connectionAttemptVersion, this._config);
+    this._deliverBatches();
+    // No-op if a listener has just stopped the driver or started a newer attempt.
+    this._establishConnection(attemptVersion, this._config);
   }
 
   flush(): void {
     this._flushBatch();
-  }
-
-  isConnected(): boolean {
-    return this._isRunning;
+    this._deliverBatches();
   }
 
   getStats(): SseStats {
@@ -336,21 +429,22 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     return this._state;
   }
 
-  updateHeaders(headers: Record<string, string>): void {
-    this._dynamicHeaders = { ...this._dynamicHeaders, ...headers };
+  setHeaders(headers: Record<string, string>): void {
+    this._staticHeaders = headers;
+  }
+
+  setHeartbeatEventsEnabled(enabled: boolean): void {
+    this._heartbeatEventsEnabled = enabled;
   }
 
   setLastProcessedId(id: string): void {
     this._lastProcessedId = id;
   }
 
-  injectMockEvent(event: Partial<SseEvent>): void {
-    const sseEvent = MockSseEngine.createSseEvent(event);
-    this._pushEvent(sseEvent);
-  }
-
   dispose(): void {
     this.stop();
+    // Not empty when dispose() is called from a listener: nothing may be dispatched after it returns.
+    this._pendingBatches = [];
     this._teardownNetworkListeners();
   }
 
@@ -376,10 +470,19 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       return;
     }
 
+    // A listener that restarts on every failure would otherwise block the page when attempts fail before
+    // any network I/O (for example an invalid URL): nothing else would hand control back to the browser.
+    if (++this._unpacedAttempts > MAX_UNPACED_ATTEMPTS) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      if (this._isStale(attemptVersion)) return;
+    }
+
     this._updateState('connecting');
     this._connectionAttempts++;
     const attemptStartTime = Date.now();
     this._timeToFirstByteMs = undefined;
+    this._deliverBatches();
+    if (this._isStale(attemptVersion)) return;
 
     // 1. Prepare dynamic headers via interceptor if configured
     let dynamicInterceptorHeaders: Record<string, string> = {};
@@ -404,16 +507,6 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
         }
       } catch (err) {
         if (this._isStale(attemptVersion)) return;
-        this._recordError('Interceptor Error', undefined);
-
-        const errorMsg = `Interceptor Error: ${
-          err instanceof Error ? err.message : String(err)
-        }`;
-        this._pushEvent({
-          type: 'error',
-          statusCode: -1,
-          message: errorMsg,
-        });
 
         this._consecutiveAuthErrors++;
         const maxAuthRetries = config.maxAuthRetries ?? 3;
@@ -421,12 +514,27 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
           this._disconnectReason = 'server_error';
           this._failAndStop(
             `Auth retry limit reached (${maxAuthRetries}). Stopping.`,
-            -1
+            'auth_limit'
           );
           return;
         }
 
-        this._scheduleReconnect(true, undefined, attemptVersion, config);
+        this._recordError('Interceptor Error', undefined);
+        const errorMsg = `Interceptor Error: ${
+          err instanceof Error ? err.message : String(err)
+        }`;
+        this._queueEvent({
+          type: 'error',
+          message: errorMsg,
+          reason: 'interceptor_error',
+        });
+        this._scheduleReconnect(
+          true,
+          'interceptor_error',
+          undefined,
+          attemptVersion,
+          config
+        );
         return;
       }
     }
@@ -442,35 +550,44 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
           : 'http://localhost'
       );
       if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-        this._failAndStop(`Invalid URL: ${config.url}`, -1);
+        this._failAndStop(`Invalid URL: ${config.url}`, 'invalid_config');
         return;
       }
     } catch {
-      this._failAndStop(`Invalid URL: ${config.url}`, -1);
+      this._failAndStop(`Invalid URL: ${config.url}`, 'invalid_config');
       return;
     }
 
     // 2. Build headers
     const filteredHeaders: Record<string, string> = {};
-    for (const [k, v] of Object.entries({
-      ...(config.headers ?? {}),
-      ...this._dynamicHeaders,
-      ...dynamicInterceptorHeaders,
-    })) {
+    for (const [k, v] of Object.entries(
+      overlayHeaders(this._staticHeaders, dynamicInterceptorHeaders)
+    )) {
       const lower = k.toLowerCase();
       if (lower !== 'last-event-id' && lower !== 'accept-encoding') {
         filteredHeaders[k] = v;
       }
     }
 
-    const mergedHeaders: Record<string, string> = {
-      'Accept': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      ...filteredHeaders,
-    };
+    const mergedHeaders = overlayHeaders(
+      { 'Accept': 'text/event-stream', 'Cache-Control': 'no-cache' },
+      filteredHeaders
+    );
 
     if (this._lastProcessedId) {
       mergedHeaders['Last-Event-ID'] = this._lastProcessedId;
+    }
+
+    // fetch() rejects a request it cannot build (for example a header value outside Latin-1) with the
+    // same TypeError as a network failure. It would fail on every attempt, so report it as a
+    // configuration error instead of retrying it forever (Android does the same).
+    const invalidHeaders = describeInvalidHeaders(mergedHeaders);
+    if (invalidHeaders !== undefined) {
+      this._failAndStop(
+        `Invalid connection request: ${invalidHeaders}`,
+        'invalid_config'
+      );
+      return;
     }
 
     const abortController = new AbortController();
@@ -522,6 +639,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
         }
       }
       if (this._isStale(attemptVersion)) return;
+      this._unpacedAttempts = 0;
 
       const isAborted = abortController.signal.aborted;
       const errorMsg = isAborted
@@ -530,12 +648,11 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
         ? err.message
         : 'Failed to fetch';
       this._disconnectReason = isAborted ? 'timeout' : 'network_error';
-      if (isAborted) {
-        this._updateState('stale');
-      }
+      // Only the connection timer aborts a live attempt before it opens.
+      const reason = isAborted ? 'connect_timeout' : 'network_error';
       this._recordError(errorMsg, undefined);
-      this._pushEvent({ type: 'error', message: errorMsg });
-      this._scheduleReconnect(true, undefined, attemptVersion, config);
+      this._queueEvent({ type: 'error', message: errorMsg, reason });
+      this._scheduleReconnect(true, reason, undefined, attemptVersion, config);
       return;
     }
 
@@ -546,6 +663,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       }
     }
     if (this._isStale(attemptVersion)) return;
+    this._unpacedAttempts = 0;
 
     const statusCode = response.status;
     this._lastStatusCode = statusCode;
@@ -576,6 +694,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
         this._disconnectReason = 'server_error';
         this._failAndStop(
           `Invalid Content-Type: expected text/event-stream but received '${contentType}'. Stopping.`,
+          'invalid_response',
           statusCode
         );
         return;
@@ -585,16 +704,21 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       this._disconnectReason = 'server_error';
       this._failAndStop(
         'Server sent HTTP 204 No Content. Stopping.',
+        'invalid_response',
         statusCode
       );
       return;
     } else if (statusCode === 401 || statusCode === 403) {
+      // NOTE: 403 is retried through onBeforeRequest on purpose. RFC 9110 §15.5.4: a client SHOULD NOT
+      // repeat the request with the same credentials but MAY repeat it with new or different ones, and
+      // gateways commonly answer 403 for expired tokens. Without an interceptor a 403 fails immediately.
       // 3c. HTTP 401/403 Auth errors
       const maxAuthRetries = config.maxAuthRetries ?? 3;
       if (!this._onBeforeRequest) {
         this._disconnectReason = 'server_error';
         this._failAndStop(
           `Auth Error (${statusCode}) - No interceptor provided. Stopping.`,
+          'auth_error',
           statusCode,
           errorBody
         );
@@ -606,6 +730,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
         this._disconnectReason = 'server_error';
         this._failAndStop(
           `Auth Error (${statusCode}) - Retry limit reached (${maxAuthRetries}). Stopping.`,
+          'auth_limit',
           statusCode,
           errorBody
         );
@@ -613,26 +738,39 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       }
 
       this._recordError(`Auth Error (${statusCode})`, String(statusCode));
-      this._pushEvent({
+      this._queueEvent({
         type: 'error',
         statusCode,
         message: `Auth Error (${statusCode}) - Retry ${this._consecutiveAuthErrors}/${maxAuthRetries}. Refreshing token...`,
+        reason: 'auth_error',
         ...(errorBody !== undefined ? { data: errorBody } : {}),
       });
-      this._scheduleReconnect(true, undefined, attemptVersion, config);
+      this._scheduleReconnect(
+        true,
+        'auth_error',
+        undefined,
+        attemptVersion,
+        config
+      );
       return;
     } else if (statusCode === 408) {
       // 3d. Request Timeout: Recoverable per WHATWG SSE and Native specs
       this._disconnectReason = 'timeout';
-      this._updateState('stale');
       this._recordError('HTTP 408', '408');
-      this._pushEvent({
+      this._queueEvent({
         type: 'error',
         statusCode: 408,
         message: 'HTTP 408',
+        reason: 'http_error',
         ...(errorBody !== undefined ? { data: errorBody } : {}),
       });
-      this._scheduleReconnect(true, undefined, attemptVersion, config);
+      this._scheduleReconnect(
+        true,
+        'http_error',
+        undefined,
+        attemptVersion,
+        config
+      );
       return;
     } else if (statusCode === 429 || statusCode === 503) {
       // 3e. Rate limit / Service unavailable: Honor Retry-After
@@ -650,35 +788,56 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
         const jitter = 500 + Math.floor(Math.random() * 1001); // 0.5s - 1.5s matching Native
         const totalDelayMs = Math.max(1000, boundedRetryMs + jitter);
 
-        this._pushEvent({
+        this._queueEvent({
           type: 'error',
           statusCode,
           retry: totalDelayMs,
           message: `Retry-After received: ${Math.round(totalDelayMs / 1000)}s`,
+          reason: 'http_error',
           ...(errorBody !== undefined ? { data: errorBody } : {}),
         });
-        this._scheduleReconnect(true, totalDelayMs, attemptVersion, config);
+        this._scheduleReconnect(
+          true,
+          'http_error',
+          totalDelayMs,
+          attemptVersion,
+          config
+        );
         return;
       }
 
       if (statusCode === 429) {
-        this._pushEvent({
+        this._queueEvent({
           type: 'error',
           statusCode: 429,
           message: 'Rate Limited (429). Retrying with backoff...',
+          reason: 'http_error',
           ...(errorBody !== undefined ? { data: errorBody } : {}),
         });
-        this._scheduleReconnect(true, undefined, attemptVersion, config);
+        this._scheduleReconnect(
+          true,
+          'http_error',
+          undefined,
+          attemptVersion,
+          config
+        );
         return;
       }
 
-      this._pushEvent({
+      this._queueEvent({
         type: 'error',
         statusCode,
         message: `HTTP ${statusCode}`,
+        reason: 'http_error',
         ...(errorBody !== undefined ? { data: errorBody } : {}),
       });
-      this._scheduleReconnect(true, undefined, attemptVersion, config);
+      this._scheduleReconnect(
+        true,
+        'http_error',
+        undefined,
+        attemptVersion,
+        config
+      );
       return;
     } else if (statusCode >= 400 && statusCode <= 499) {
       // 3f. Fatal client error (e.g. 400 Bad Request, 404 Not Found, 405 Method Not Allowed)
@@ -687,7 +846,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       const fatalMessage = bodyPreview
         ? `Fatal Error (${statusCode}): ${bodyPreview}`
         : `Fatal Error (${statusCode}). Stopping.`;
-      this._failAndStop(fatalMessage, statusCode, errorBody);
+      this._failAndStop(fatalMessage, 'http_error', statusCode, errorBody);
       return;
     } else if (statusCode >= 500) {
       // 3g. Server error: Recoverable
@@ -697,19 +856,27 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       const errorMsg = bodyPreview
         ? `Server Error (${statusCode}): ${bodyPreview}`
         : `Server Error (${statusCode})`;
-      this._pushEvent({
+      this._queueEvent({
         type: 'error',
         statusCode,
         message: errorMsg,
+        reason: 'http_error',
         ...(errorBody !== undefined ? { data: errorBody } : {}),
       });
-      this._scheduleReconnect(true, undefined, attemptVersion, config);
+      this._scheduleReconnect(
+        true,
+        'http_error',
+        undefined,
+        attemptVersion,
+        config
+      );
       return;
     } else {
       // Any other non-200 status code (e.g. 201 Created, 202, 3xx) is fatal per WHATWG SSE Section 9.1
       this._disconnectReason = 'server_error';
       this._failAndStop(
         `HTTP ${statusCode} is not a valid SSE response. Stopping.`,
+        'invalid_response',
         statusCode
       );
       return;
@@ -718,13 +885,14 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     if (!response.body) {
       this._failAndStop(
         'Response body is null. ReadableStream is not supported.',
+        'invalid_response',
         statusCode
       );
       return;
     }
 
     // 4. Connection established successfully
-    this._reconnectStrategy.reset();
+    this._reconnectStrategy.markSessionOpened(Date.now());
     this._consecutiveAuthErrors = 0;
     if (this._isReconnecting) {
       this._reconnectCount++;
@@ -732,7 +900,6 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     }
     this._connectedAt = Date.now();
     this._updateState('open');
-    if (this._isStale(attemptVersion)) return;
     this._pushEvent({ type: 'open', statusCode });
     if (this._isStale(attemptVersion)) return;
 
@@ -783,8 +950,18 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
           readErr instanceof Error ? readErr.message : 'Read error';
         this._disconnectReason = 'network_error';
         this._recordError(errorMsg, undefined);
-        this._pushEvent({ type: 'error', message: errorMsg });
-        this._scheduleReconnect(true, undefined, attemptVersion, config);
+        this._queueEvent({
+          type: 'error',
+          message: errorMsg,
+          reason: 'network_error',
+        });
+        this._scheduleReconnect(
+          true,
+          'network_error',
+          undefined,
+          attemptVersion,
+          config
+        );
         return;
       }
     } finally {
@@ -794,24 +971,37 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     if (this._isStale(attemptVersion)) return;
 
     // Clean disconnect from server
-    this._scheduleReconnect(false, undefined, attemptVersion, config);
+    this._scheduleReconnect(
+      false,
+      'server_closed',
+      undefined,
+      attemptVersion,
+      config
+    );
   }
 
   // =========================================================================
   // Reconnect & Teardown Helpers
   // =========================================================================
 
+  /** Ends the attempt and arms the next one, then delivers the events queued so far (callers queue their `error`). */
   private _scheduleReconnect(
     isError: boolean,
+    reason: SseEventReason,
     fixedDelayMs: number | undefined,
     attemptVersion: number,
     config: SseConfig
   ): void {
     if (this._isStale(attemptVersion)) return;
 
+    // A session that closed before proving stable is backed off like an error, even on a clean EOF.
+    const stable = this._reconnectStrategy.settleSession(Date.now());
+    const effectiveIsError = isError || !stable;
+
     if (this._reconnectStrategy.hasReachedMaxAttempts()) {
       this._failAndStop(
-        `Max reconnection attempts reached (${this._reconnectStrategy.maxReconnectAttempts}).`
+        `Max reconnection attempts reached (${this._reconnectStrategy.maxReconnectAttempts}).`,
+        'max_reconnect_attempts'
       );
       return;
     }
@@ -821,7 +1011,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       this._reconnectStrategy.recordAttempt();
       delay = fixedDelayMs;
     } else {
-      delay = this._reconnectStrategy.nextDelayMs(isError);
+      delay = this._reconnectStrategy.nextDelayMs(effectiveIsError);
     }
 
     this._lastReconnectDelayMs = delay;
@@ -829,7 +1019,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     const newVersion = this._connectionAttemptVersion;
 
     this._isReconnecting = true;
-    this._updateState('reconnecting');
+    this._updateState('reconnecting', reason);
     this._cleanupTransport();
 
     this._reconnectTimer = setTimeout(() => {
@@ -838,8 +1028,10 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
         this._establishConnection(newVersion, config);
       }
     }, delay);
+    this._deliverBatches();
   }
 
+  /** Queues its events; the caller delivers them once its own transition is complete. */
   private _stopInternal(emitClosed: boolean): void {
     this._connectedAt = undefined;
     this._isRunning = false;
@@ -857,6 +1049,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
 
   private _failAndStop(
     message: string,
+    reason: SseEventReason,
     statusCode?: number,
     data?: string
   ): void {
@@ -864,14 +1057,16 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       message,
       statusCode !== undefined ? String(statusCode) : undefined
     );
-    this._pushEvent({
+    this._queueEvent({
       type: 'error',
       message,
       statusCode,
+      reason,
       ...(data !== undefined ? { data } : {}),
     });
-    this._updateState('failed');
+    this._updateState('failed', reason);
     this._stopInternal(false);
+    this._deliverBatches();
   }
 
   private _teardownConnection(): void {
@@ -1096,11 +1291,20 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       this._readTimeoutTimer = undefined;
       if (!this._isStale(attemptVersion)) {
         this._disconnectReason = 'timeout';
-        this._updateState('stale');
         const errorMsg = 'Read timeout';
         this._recordError(errorMsg, undefined);
-        this._pushEvent({ type: 'error', message: errorMsg });
-        this._scheduleReconnect(true, undefined, attemptVersion, config);
+        this._queueEvent({
+          type: 'error',
+          message: errorMsg,
+          reason: 'read_timeout',
+        });
+        this._scheduleReconnect(
+          true,
+          'read_timeout',
+          undefined,
+          attemptVersion,
+          config
+        );
       }
     }, readTimeoutMs);
   }
@@ -1112,10 +1316,11 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     }
   }
 
-  private _updateState(newState: SseState): void {
+  /** Queues the `state` event; the caller delivers it once its own transition is complete. */
+  private _updateState(newState: SseState, reason?: SseEventReason): void {
     if (this._state === newState) return;
     this._state = newState;
-    this._pushEvent({ type: 'state', state: newState });
+    this._queueEvent({ type: 'state', state: newState, reason });
     this._flushBatch();
   }
 
@@ -1143,7 +1348,18 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
   // Batching & Dispatching
   // =========================================================================
 
+  /** Queues an event that is not part of a longer transition and delivers what is due. */
   private _pushEvent(event: SseEvent): void {
+    this._queueEvent(event);
+    this._deliverBatches();
+  }
+
+  /**
+   * Adds an event to the current batch without running any listener. A transition queues all its events,
+   * finishes its own bookkeeping, and only then calls `_deliverBatches()`, so a listener that calls
+   * `start()`, `restart()` or `stop()` never acts on a half-finished transition.
+   */
+  private _queueEvent(event: SseEvent): void {
     const batchingIntervalMs = this._config?.batchingIntervalMs ?? 0;
     const maxBufferSize = resolveMaxBufferSize(this._config?.maxBufferSize);
 
@@ -1161,10 +1377,12 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       this._batchTimer = setTimeout(() => {
         this._batchTimer = undefined;
         this._flushBatch();
+        this._deliverBatches();
       }, batchingIntervalMs);
     }
   }
 
+  /** Closes the current batch and queues it for `_deliverBatches()`. */
   private _flushBatch(): void {
     this._cancelBatchTimer();
     if (this._batchBuffer.length === 0) return;
@@ -1173,7 +1391,24 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     const batch = this._batchBuffer;
     this._batchBuffer = [];
 
-    this._dispatchEvents(batch);
+    this._pendingBatches.push(batch);
+  }
+
+  /**
+   * Hands the queued batches to the client in order. Not re-entrant: batches queued by a listener are
+   * delivered after the one in progress. May run listeners, so callers must re-check `_isStale()` after it.
+   */
+  private _deliverBatches(): void {
+    if (this._isDelivering) return;
+    this._isDelivering = true;
+    try {
+      let batch: SseEvent[] | undefined;
+      while ((batch = this._pendingBatches.shift()) !== undefined) {
+        this._dispatchEvents(batch);
+      }
+    } finally {
+      this._isDelivering = false;
+    }
   }
 
   private _cancelBatchTimer(): void {
@@ -1203,6 +1438,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     data: string
   ): void {
     if (!this._isRunning) return;
+    this._reconnectStrategy.markDataReceived();
     const now = Date.now();
     this._lastEventTime = now;
     this._recordActivity(now);
@@ -1215,22 +1451,11 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
 
     this._totalEventsReceived++;
 
-    let parsedData: AnyMap | undefined;
-    if (this._config?.autoParseJSON && /^\s*\{/.test(data)) {
-      try {
-        parsedData = JSON.parse(data) as AnyMap;
-      } catch {
-        // Ignore JSON parsing failures
-      }
-    }
-
     this._pushEvent({
       type: 'message',
       data,
-      parsedData,
       id: id ?? this._lastProcessedId,
       event: type,
-      statusCode: 200,
     });
   }
 
@@ -1242,6 +1467,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     this._totalBytesReceived += getUtf8ByteCount(comment);
     this._commentsReceived++;
 
+    if (!this._heartbeatEventsEnabled) return;
     this._pushEvent({
       type: 'heartbeat',
       message: comment,
@@ -1266,7 +1492,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     if (!this._isRunning) return;
     this._parseErrors++;
     this._disconnectReason = 'parser_error';
-    this._failAndStop(`SSE parser error: ${error.message}`);
+    this._failAndStop(`SSE parser error: ${error.message}`, 'parser_error');
   }
 
   onLinesParsed(count: number): void {
@@ -1294,6 +1520,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
         this._teardownConnection();
         this._updateState('paused');
         this._isRunning = false;
+        this._deliverBatches();
       }
     };
 

@@ -5,7 +5,6 @@ export type NitroSseErrorCode =
   | 'NATIVE_MODULE_NOT_FOUND'
   | 'INVALID_CONFIG'
   | 'INVALID_ARGUMENT'
-  | 'INVALID_STATE'
   | 'CLIENT_DISPOSED';
 
 /**
@@ -52,16 +51,6 @@ export class NitroSseValidationError extends NitroSseError {
   ) {
     super(message, code, details);
     this.name = 'NitroSseValidationError';
-  }
-}
-
-/**
- * Thrown when an operation is attempted in an invalid state (e.g. calling operations on an unconfigured client).
- */
-export class NitroSseStateError extends NitroSseError {
-  constructor(message: string, details?: unknown) {
-    super(message, 'INVALID_STATE', details);
-    this.name = 'NitroSseStateError';
   }
 }
 
