@@ -210,7 +210,7 @@ export const DEFAULT_BENCHMARK_SCENARIOS: BenchmarkScenario[] = [
 
 /**
  * Payload copy & JSON parsing comparison matrix (1 KB, 100 KB, 1 MB).
- * Compares Raw (no parse) vs JS JSON.parse vs Native autoParseJSON (AnyMap).
+ * Compares Raw (no parse) vs JS JSON.parse in the callback vs autoParseJSON (JSON.parse in the client).
  */
 export const PAYLOAD_BENCHMARK_SCENARIOS: BenchmarkScenario[] = [
   // 1 KB Payload (500 ev/s -> ~500 KB/s)
@@ -233,7 +233,7 @@ export const PAYLOAD_BENCHMARK_SCENARIOS: BenchmarkScenario[] = [
     durationSec: 4,
   },
   {
-    name: '1 KB | 500 ev/s | Native JSON',
+    name: '1 KB | 500 ev/s | Auto JSON',
     targetRate: 500,
     payloadSize: 1024,
     batchingIntervalMs: 0,
@@ -262,7 +262,7 @@ export const PAYLOAD_BENCHMARK_SCENARIOS: BenchmarkScenario[] = [
     durationSec: 4,
   },
   {
-    name: '100 KB | 50 ev/s | Native JSON',
+    name: '100 KB | 50 ev/s | Auto JSON',
     targetRate: 50,
     payloadSize: 102400,
     batchingIntervalMs: 0,
@@ -291,7 +291,7 @@ export const PAYLOAD_BENCHMARK_SCENARIOS: BenchmarkScenario[] = [
     durationSec: 4,
   },
   {
-    name: '1 MB | 10 ev/s | Native JSON',
+    name: '1 MB | 10 ev/s | Auto JSON',
     targetRate: 10,
     payloadSize: 1048576,
     batchingIntervalMs: 0,
@@ -400,7 +400,6 @@ export async function runSingleScenario(
   }
 
   return new Promise((resolve) => {
-    const sse: SseClient = createNitroSse();
     let eventCount = 0;
     let batchCount = 0;
     let startTime = 0;
@@ -564,33 +563,28 @@ export async function runSingleScenario(
       resolve(result);
     };
 
-    // Safety timeout in case close event isn't fired
-    safetyTimeout = setTimeout(finish, (scenario.durationSec + 4) * 1000);
-
-    sse.setup(
-      {
-        url,
-        batchingIntervalMs: scenario.batchingIntervalMs,
-        autoParseJSON: scenario.autoParseJSON,
-      },
-      (batch) => {
+    const sse: SseClient = createNitroSse({
+      url,
+      batchingIntervalMs: scenario.batchingIntervalMs,
+      autoParseJSON: scenario.autoParseJSON,
+      onBatch: (batch) => {
         const clockOffset = cachedClockCalibration?.offsetMs ?? 0;
         let hasDataInBatch = false;
+        let serverClosed = false;
 
         // Filter and sample latency from benchmark data events only
         for (let i = 0; i < batch.length; i++) {
           const item = batch[i];
-          if (!item) continue;
+          // Exclude lifecycle events (state, open, error)
+          if (item?.type !== 'message') continue;
 
-          // Exclude protocol lifecycle events (STATE, OPEN, CLOSE)
           // Bound string length check (< 128) so 100KB/1MB payloads are not scanned on every event
           const isCloseEvent =
             item.event === 'close' ||
-            (typeof item.data === 'string' &&
-              item.data.length < 128 &&
+            (item.data.length < 128 &&
               item.data.includes('"status":"finished"'));
-          const isStateOrOpen = item.type === 'state' || item.type === 'open';
-          if (isCloseEvent || isStateOrOpen) {
+          if (isCloseEvent) {
+            serverClosed = true;
             continue;
           }
 
@@ -612,13 +606,19 @@ export async function runSingleScenario(
           currentSecondBucketCount++;
 
           // Extract timestamp:
-          // 1. Native JSON mode: native AnyMap produces typed object on background thread.
+          // 1. Auto JSON mode: the client already ran JSON.parse on the JS thread (autoParseJSON).
           // 2. JS JSON.parse mode: parses full JSON string on JS thread via Hermes JSON.parse.
           // 3. Raw mode: zero-allocation integer char-code scanning (baseline without full parse).
           let eventTs = 0;
-          if (item.parsedData && typeof item.parsedData.ts === 'number') {
-            eventTs = item.parsedData.ts;
-          } else if (scenario.jsParseJSON && typeof item.data === 'string') {
+          const autoParsed = item.parsedData;
+          if (
+            typeof autoParsed === 'object' &&
+            autoParsed !== null &&
+            'ts' in autoParsed &&
+            typeof autoParsed.ts === 'number'
+          ) {
+            eventTs = autoParsed.ts;
+          } else if (scenario.jsParseJSON) {
             try {
               const parsed = JSON.parse(item.data) as { ts?: number };
               if (typeof parsed.ts === 'number') {
@@ -627,7 +627,7 @@ export async function runSingleScenario(
             } catch {
               // Ignore malformed JSON in benchmark
             }
-          } else if (typeof item.data === 'string') {
+          } else {
             const tsIdx = item.data.indexOf('"ts":');
             if (tsIdx !== -1) {
               let idx = tsIdx + 5;
@@ -664,8 +664,15 @@ export async function runSingleScenario(
         if (hasDataInBatch) {
           batchCount++;
         }
-      }
-    );
+        // The server's `event: close` is a named message, so the 'close' listener below does not see it
+        if (serverClosed) {
+          finish();
+        }
+      },
+    });
+
+    // Safety timeout in case close event isn't fired
+    safetyTimeout = setTimeout(finish, (scenario.durationSec + 4) * 1000);
 
     sse.addEventListener('close', () => {
       finish();

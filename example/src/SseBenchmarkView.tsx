@@ -131,7 +131,7 @@ export const SseBenchmarkView: React.FC = () => {
               <Text style={styles.cardTitle}>{r.name}</Text>
               <View style={styles.badge}>
                 <Text style={styles.badgeText}>
-                  {r.autoParseJSON ? 'NATIVE JSON' : r.jsParseJSON ? 'JS PARSE' : 'RAW'}
+                  {r.autoParseJSON ? 'AUTO JSON' : r.jsParseJSON ? 'JS PARSE' : 'RAW'}
                 </Text>
               </View>
             </View>
