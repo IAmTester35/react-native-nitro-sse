@@ -49,19 +49,21 @@ The suite evaluates 14 distinct scenarios to test throughput limits, JSI bridge 
 | #   | Scenario                          | Target Rate | Payload    | Batching Mode    | Primary Focus                                     |
 | --- | --------------------------------- | ----------- | ---------- | ---------------- | ------------------------------------------------- |
 | 0   | 100 ev/s \| No-batch \| Raw       | 100 ev/s    | 128 B text | Disabled (`0ms`) | Baseline latency & 1:1 event dispatch             |
-| 1   | 100 ev/s \| No-batch \| JSON      | 100 ev/s    | 128 B JSON | Disabled (`0ms`) | Baseline JSON parse overhead                      |
+| 1   | 100 ev/s \| No-batch \| JSON      | 100 ev/s    | 128 B JSON | Disabled (`0ms`) | Baseline `JSON.parse` overhead (JS thread)        |
 | 2   | 100 ev/s \| 50ms Batch \| Raw     | 100 ev/s    | 128 B text | 50ms window      | Batching overhead at low frequency                |
-| 3   | 100 ev/s \| 50ms Batch \| JSON    | 100 ev/s    | 128 B JSON | 50ms window      | Batch JSON processing                             |
+| 3   | 100 ev/s \| 50ms Batch \| JSON    | 100 ev/s    | 128 B JSON | 50ms window      | Batch `JSON.parse` processing in JS               |
 | 4   | 1,000 ev/s \| No-batch \| Raw     | 1,000 ev/s  | 128 B text | Disabled (`0ms`) | Moderate JSI bridge call frequency                |
-| 5   | 1,000 ev/s \| No-batch \| JSON    | 1,000 ev/s  | 128 B JSON | Disabled (`0ms`) | Moderate parse throughput                         |
+| 5   | 1,000 ev/s \| No-batch \| JSON    | 1,000 ev/s  | 128 B JSON | Disabled (`0ms`) | Moderate `JSON.parse` throughput in JS            |
 | 6   | 1,000 ev/s \| 50ms Batch \| Raw   | 1,000 ev/s  | 128 B text | 50ms window      | High-efficiency batching (~50 ev/batch)           |
-| 7   | 1,000 ev/s \| 50ms Batch \| JSON  | 1,000 ev/s  | 128 B JSON | 50ms window      | Batching + parsing throughput                     |
+| 7   | 1,000 ev/s \| 50ms Batch \| JSON  | 1,000 ev/s  | 128 B JSON | 50ms window      | Batching + `JSON.parse` throughput in JS          |
 | 8   | 5,000 ev/s \| No-batch \| Raw     | 5,000 ev/s  | 128 B text | Disabled (`0ms`) | High-frequency raw JSI bridge without batching    |
-| 9   | 5,000 ev/s \| No-batch \| JSON    | 5,000 ev/s  | 128 B JSON | Disabled (`0ms`) | High-frequency JSON JSI bridge without batching   |
+| 9   | 5,000 ev/s \| No-batch \| JSON    | 5,000 ev/s  | 128 B JSON | Disabled (`0ms`) | High-frequency JSI + JS `JSON.parse`, no batching |
 | 10  | 5,000 ev/s \| 50ms Batch \| Raw   | 5,000 ev/s  | 128 B text | 50ms window      | High-throughput streaming (~250 ev/batch)         |
-| 11  | 5,000 ev/s \| 50ms Batch \| JSON  | 5,000 ev/s  | 128 B JSON | 50ms window      | High-throughput JSON streaming                    |
+| 11  | 5,000 ev/s \| 50ms Batch \| JSON  | 5,000 ev/s  | 128 B JSON | 50ms window      | High-throughput streaming + JS `JSON.parse`       |
 | 12  | 10,000 ev/s \| 50ms Batch \| Raw  | 10,000 ev/s | 128 B text | 50ms window      | **Extreme throughput** (~500 ev/batch, >1.2 MB/s) |
-| 13  | 10,000 ev/s \| 50ms Batch \| JSON | 10,000 ev/s | 128 B JSON | 50ms window      | Extreme throughput with JSON serialization        |
+| 13  | 10,000 ev/s \| 50ms Batch \| JSON | 10,000 ev/s | 128 B JSON | 50ms window      | Extreme throughput with JS `JSON.parse`           |
+
+JSON scenarios set `autoParseJSON: true`. JSI always delivers the raw `data` string; `NitroSseClient` runs `JSON.parse` on the JS thread before `onBatch`, so the parse cost shows up in the latency and Hermes GC figures.
 
 ---
 

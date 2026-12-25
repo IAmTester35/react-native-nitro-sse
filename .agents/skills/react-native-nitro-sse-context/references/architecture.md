@@ -16,7 +16,7 @@ Unlike legacy EventSource libraries running over the asynchronous React Native B
        ┌──────┴────────────────────────┐
        ▼                               ▼
 [ Swift (iOS) ]                [ Kotlin (Android) ]
-URLSession (Native)            OkHttp SSE
+URLSession (Native)            OkHttp Call + SseEventReader
 DispatchQueue (.utility)       HandlerThread ("NitroSseThread")
 ```
 
@@ -69,21 +69,24 @@ JS Callback `onEvent(events: SseEvent[])`
 
 ## 4. Reconnection & Attempt Versioning (`SseReconnectStrategy`)
 
-To prevent race conditions caused by stale async callbacks arrived after a client reset or restart:
+To prevent race conditions caused by outdated async callbacks arriving after a client reset or restart:
 
 1. **`connectionAttemptVersion` Counter**: Increments by 1 on every `start()`, `stop()`, or `restart()`.
-2. **Stale Callback Guard**: Every network listener/callback compares its `attemptVersion` with `self.connectionAttemptVersion`. If mismatched, the callback aborts immediately without mutating client state.
+2. **Outdated Callback Guard**: Every network listener/callback compares its `attemptVersion` with `self.connectionAttemptVersion`. If mismatched, the callback aborts immediately without mutating client state.
 3. **Exponential Backoff & Jitter**:
    - `retryIntervalMs` (default: 1000ms), `maxRetryIntervalMs` (default: 30000ms).
    - Random jitter (default factor: 0.5) prevents synchronized reconnect bursts across clients.
+   - The backoff and the attempt counter reset only after a stable session: one that received a data event or stayed open for `minStableConnectionMs` (default: 10000ms). Comments do not count. An unstable session is backed off like an error, even on a clean close.
+   - A server `retry:` value replaces the base delay of that backoff, capped by `maxRetryIntervalMs`.
 4. **Input Parameter Hardening & Validation**:
-   - iOS (`SseReconnectStrategy.swift`) and Android (`SseReconnectStrategy.kt`, `SseEventBuffer.swift`, `SseEventBuffer.kt`) strictly validate `retryIntervalMs`, `maxRetryIntervalMs`, `jitterFactor`, `maxReconnectAttempts`, and `maxBufferSize`.
+   - iOS (`SseReconnectStrategy.swift`) and Android (`SseReconnectStrategy.kt`, `SseEventBuffer.swift`, `SseEventBuffer.kt`) strictly validate `retryIntervalMs`, `maxRetryIntervalMs`, `jitterFactor`, `maxReconnectAttempts`, `minStableConnectionMs`, and `maxBufferSize`.
    - If values are `NaN`, `infinity`, or negative (except `maxReconnectAttempts: -1`), fallback default values are applied. `jitterFactor` is clamped to `[0.0, 1.0]`.
 5. **Header `Retry-After` Handling**: On HTTP 429 or 503 responses containing a `Retry-After` header, the client honors the specified delay plus 0.5s - 1.5s randomized jitter before retrying.
 6. **Token Refresh Interceptor (`onBeforeRequest`)**:
    - Executes before every connection attempt (and auto-reconnect) to refresh expired tokens.
    - Protected by a timeout (`connectionTimeoutMs`) to prevent unhandled JS Promises from hanging native threads indefinitely.
-   - On HTTP 401/403, triggers `onBeforeRequest` to refresh auth tokens up to `maxAuthRetries` (3 attempts).
+   - On HTTP 401/403, triggers `onBeforeRequest` to refresh auth tokens up to `maxAuthRetries` (default: 3).
+7. **Failure Reasons (`SseFailureClassifier`)**: Every failure has an `SseEventReason`, chosen by the classifier for transport, HTTP and parser failures and by the coordinator for the rest (`interceptor_error`, `auth_limit` when `onBeforeRequest` failures exhaust `maxAuthRetries`, `invalid_config`, `max_reconnect_attempts`, `server_closed`). It is carried by the `error` event and by the `reconnecting` / `failed` `state` event that follows it. A clean server close reports `server_closed` on the `state` event only.
 
 ---
 
@@ -94,7 +97,7 @@ To prevent race conditions caused by stale async callbacks arrived after a clien
   - If `backgroundExecution == false`: Flushes pending events, closes socket, and automatically resumes streaming on foreground.
   - If `backgroundExecution == true`: Requests `beginBackgroundTask` to extend socket activity as permitted by iOS.
 - **Android**: Listens to lifecycle events via `ProcessLifecycleOwner.get().lifecycle`.
-  - Pauses socket connection when app enters background and resumes on foreground.
+  - Pauses socket connection when app enters background (unless `backgroundExecution == true`) and resumes on foreground.
 
 ### Network Monitoring (`SseNetworkMonitor`)
 - **iOS**: Monitors network interface changes via `Network.framework` (`NWPathMonitor`).
@@ -114,14 +117,19 @@ Enables live SSE stream monitoring in **React Native DevTools Network Inspector*
 
 ---
 
-## 7. JS Client & Mock Streaming Engine
+## 7. JS Client
 
-The `NitroSseClient.ts` wrapper encapsulates the native JSI object and provides:
+The `NitroSseClient.ts` wrapper drives an `SseDriver` (`NativeDriver` around the JSI object, or `FetchSseDriver` on Web). `createNitroSse(options)` validates the options and configures the driver once; changing the URL or an option means `dispose()` and a new client. It provides:
 
-- **Typed Event Listeners (`addEventListener` / `removeEventListener`)**: Emits events by standard `type` (`message`, `open`, `error`, `close`, `heartbeat`, `state`) or custom SSE event names (`event.event`).
-- **Connection State API (`getState()`)**: Returns active `SseState` (`idle`, `connecting`, `open`, `stale`, `reconnecting`, `paused`, `closed`, `failed`).
-- **Mocking Engine (`SseMockConfig`)**:
-  - `mode: 'replace'`: Simulates stream entirely in JS without initiating native sockets, accurately simulating `SseState` transitions (`connecting` -> `open` -> `reconnecting` / `closed`) and emitting `'state'` events.
-  - `mode: 'inject'`: Connects to real endpoints while injecting simulated custom mock events into the stream.
-  - Supports configurable stream rate (`eventsPerSecond`), `looping`, randomized error rates (`errorRate`), and per-event custom delay (`delayMs`).
-  - Automatically stripped out in production environments (`!__DEV__`).
+- **Typed Event Listeners (`addEventListener` / `removeEventListener`)**: Named server events (`event: <name>`) reach only `<name>` listeners; unnamed ones reach `message` listeners. `namedEventDispatch: 'legacy'` (deprecated) also sends named events to `message`.
+- **Reserved Lifecycle Names**: `open`, `error`, `close`, `heartbeat` and `state` listeners only receive lifecycle events. A server event using one of these names goes to `message` listeners (in `useNitroSse`: to `events[name]`).
+- **JSON Parsing (`autoParseJSON`)**: `JSON.parse` runs here, on the JS thread, before `onBatch` and the listeners see the batch. Native code and `FetchSseDriver` only pass the raw `data` string.
+- **Heartbeat Forwarding**: The client calls `setHeartbeatEventsEnabled` so that comments cross JSI only while a `heartbeat` listener is registered. Metrics and `readTimeoutMs` do not depend on it.
+- **Headers (`setHeaders`)**: Replaces the static headers from the next connection attempt; `onBeforeRequest` headers are merged on top. Header names are matched ignoring case in `sanitizeHeaders` and in each driver's merge.
+- **Event Names**: Listener names are trimmed, so dispatch matches the server's name through `toListenerName` (`SseEventNames.ts`), in the client and in the hook. A name that is only whitespace is an unnamed event. `event.event` is not changed.
+- **Event Shape**: Nitro delivers the flat struct with every field as a key. `NativeDriver` copies only the fields native set, so an event has the keys of its kind only, as on Web. The typed listener overloads are declared once, on `SseClient`.
+- **Connection State API (`getState()`)**: Returns active `SseState` (`idle`, `connecting`, `open`, `reconnecting`, `paused`, `closed`, `failed`).
+
+`useNitroSse` receives messages through an internal tap (`_setMessageTap`) and routes them to `onMessage` / `events[name]`. Its `headersRef` holds the headers in effect: the `headers` option, replaced by `setHeaders()` until the option's value changes. A change of `headers` also retries a client creation that failed.
+
+Each entry file binds the hook to its own factory with `createUseNitroSse(createNitroSse)`. Shared code must not import a module that has `.native`/`.web` variants: the built ESM cannot name it with a file extension. `yarn check:esm` (after `yarn prepare`) checks this and that the Web entry does not reach the native packages.

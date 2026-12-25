@@ -12,13 +12,14 @@ The repository enforces responsibility boundaries:
    - Contains ONLY TypeScript interface declarations representing C++ Hybrid Objects.
    - Does not contain business logic or external library imports other than `react-native-nitro-modules`.
 2. **`src/SseInterface.ts` (Type Definitions Layer)**:
-   - Pure type definitions, interfaces, enums, and DTOs (`SseConfig`, `SseEvent`, `SseStats`, `SseState`).
-3. **`src/NitroSseClient.ts` (JS Business & Mocking Layer)**:
+   - Pure type definitions, interfaces, enums, and DTOs (`SseConfig`, `SseEvent` (a union discriminated by `type`), `SseEventReason`, `SseStats`, `SseState`).
+3. **`src/NitroSseClient.ts` (JS Business Layer)**:
    - Wraps the native `NitroSse` JSI object.
    - Manages Typed Event Listeners (`addEventListener`, `removeEventListener`).
-   - Handles the Mocking Engine (`SseMockConfig`) and strips mock code completely in Production (`!__DEV__`).
+   - Validates options and strips the JS-only ones (`onBeforeRequest`, `onBatch`, `autoParseJSON`, `namedEventDispatch`) in `toDriverConfig` before the config reaches a driver.
+   - Runs `JSON.parse` for `autoParseJSON` (the only place message data is parsed) and dispatches events to listeners.
 4. **Native Layers (`ios/` & `android/`)**:
-   - Handles socket connections (Native URLSessionDataDelegate / OkHttp SSE).
+   - Handles socket connections (Native URLSessionDataDelegate / OkHttp `Call`).
    - Enforces thread safety via Dispatchers.
    - Manages app lifecycle, network connectivity monitoring, and event buffering.
 
@@ -26,12 +27,12 @@ The repository enforces responsibility boundaries:
 
 ## 2. TypeScript Guidelines
 
-- **Strict Typing**: `strict: true` must remain enabled in `tsconfig.json`. Avoid `any` except when decoding raw JSON structures (`AnyMap`).
+- **Strict Typing**: `strict: true` must remain enabled in `tsconfig.json`. Avoid `any`; decoded JSON (`parsedData`) is `unknown` until the caller gives it a type.
 - **Naming Conventions**:
   - `camelCase` for methods, parameters, and variables (`createNitroSse`, `lastProcessedId`).
   - `PascalCase` for Interfaces, Types, and Classes (`SseConfig`, `SseEvent`, `NitroSseClient`).
   - `PascalCase` for TypeScript file names (`NitroSseClient.ts`, `SseInterface.ts`), with Nitrogen specification files using the `.nitro.ts` suffix (`NitroSse.nitro.ts`).
-- **Exports**: Expose public APIs through `src/index.ts`. External projects must not import internal implementation files directly.
+- **Exports**: Expose public APIs explicitly, and identically, in the three entries `src/index.ts`, `src/index.native.ts` and `src/index.web.ts`. External projects must not import internal implementation files directly.
 
 ---
 
@@ -69,14 +70,17 @@ The repository enforces responsibility boundaries:
 
 All native implementations MUST adhere to the following HTTP status code matrix:
 
-| HTTP Code                           | Mandatory Native Behavior                                                                                                                                     | Target Connection State               |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| **200 OK**                          | Emit `open` event, reset retry counters & consecutive auth error counters.                                                                                    | `SseState.OPEN`                       |
-| **204 No Content**                  | Emit `error` event ("No Content (204). Stopping."), cancel socket, DO NOT retry.                                                                              | `SseState.FAILED` -> `CLOSED`         |
-| **400 Bad Request**                 | Emit `error` event, close socket, do not retry.                                                                                                               | `SseState.FAILED` -> `CLOSED`         |
-| **401 / 403 Auth Error**            | If `onBeforeRequest` is configured, increment `consecutiveAuthErrors` and attempt token refresh (max 3 retries). Stop if no interceptor or retries exhausted. | `SseState.RECONNECTING` (or `FAILED`) |
-| **429 Rate Limit / 503**            | If `Retry-After` header present, pause for specified duration + random Jitter. Fallback to exponential backoff if 429 has no `Retry-After`.                    | `SseState.RECONNECTING` (or `FAILED`) |
-| **Timeout (-1001 / SocketTimeout)** | Mark connection as stale, emit `error` event, and schedule automatic reconnection.                                                                            | `SseState.STALE` -> `RECONNECTING`    |
+| HTTP Code | Mandatory Native Behavior | Target Connection State |
+| --- | --- | --- |
+| **200 OK** | Emit `open` event, reset auth counter; backoff resets once the session is stable (it received an event or stayed open for `minStableConnectionMs`). | `SseState.OPEN` |
+| **204 No Content**, other 2xx, unfollowed 3xx, wrong `Content-Type` | Emit `error` event with `reason` `invalid_response`, cancel socket, DO NOT retry. | `SseState.FAILED` |
+| **400 Bad Request** and other 4xx not listed below | Emit `error` event with `reason` `http_error`, close socket, do not retry. | `SseState.FAILED` |
+| **401 / 403 Auth Error** | If `onBeforeRequest` is configured, increment `consecutiveAuthErrors` and attempt token refresh (`reason` `auth_error`, up to `maxAuthRetries`, default 3). Stop if no interceptor (`auth_error`) or retries exhausted (`auth_limit`). | `SseState.RECONNECTING` (or `FAILED`) |
+| **429 Rate Limit / 503** | `reason` `http_error`. If `Retry-After` header present, pause for specified duration + random Jitter. Fallback to exponential backoff without `Retry-After`. | `SseState.RECONNECTING` (or `FAILED`) |
+| **408 / other 5xx** | Emit `error` event with `reason` `http_error`, schedule reconnect with exponential backoff. | `SseState.RECONNECTING` (or `FAILED`) |
+| **Timeout (-1001 / SocketTimeout)** | Emit `error` with `reason` `read_timeout`/`connect_timeout`, schedule reconnect. | `SseState.RECONNECTING` (or `FAILED`) |
+
+`FAILED` replaces `RECONNECTING` when `maxReconnectAttempts` is reached (`reason` `max_reconnect_attempts`). An `error` event carries `statusCode` only for an HTTP response's status, never a transport error code.
 
 ---
 
@@ -111,4 +115,4 @@ All asynchronous socket, timer, or network path callbacks **MUST** verify genera
 All test files (TypeScript, Kotlin, Swift) MUST use the unified canonical test URL constant:
 
 - `TEST_URL = 'http://localhost:33333/events'`
-  Avoid using ad-hoc, random, or arbitrary endpoint URLs (`node example/sse-server.js`).
+  Avoid using ad-hoc, random, or arbitrary endpoint URLs. The local test server (`yarn server`, `example/script/sse-server.mjs`) listens there.

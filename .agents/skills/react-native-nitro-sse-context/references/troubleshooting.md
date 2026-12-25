@@ -85,19 +85,6 @@ DevTools Inspector only captures native sockets registered via `NitroSseNetworkI
 
 ---
 
-## 6. Mock Streaming Warning in Production Build
+## 6. Simulating a Stream Without a Backend
 
-### Symptom:
-App logs display yellow warning banner: `[react-native-nitro-sse] WARNING: MOCK STREAMING IS ENABLED!`.
-
-### Cause:
-The `mock` configuration option remains inside `SseConfig` when calling `setup()`.
-
-### Resolution:
-`NitroSseClient.ts` strips `mock` settings automatically when `__DEV__ === false`. To strictly prevent leaks, wrap mock configs with environment flags:
-```tsx
-sse.setup({
-  url: 'https://api.example.com/stream',
-  mock: __DEV__ ? myMockConfig : undefined
-});
-```
+The library has no built-in simulation (passing the 3.x `mock` option throws `NitroSseValidationError`): point `url` at the local test server `example/script/sse-server.mjs` (`yarn server`, `http://localhost:33333/events`; `http://10.0.2.2:33333/events` on the Android emulator). Its CORS headers also cover the Web driver, except that a page on another origin cannot read `Retry-After`.
