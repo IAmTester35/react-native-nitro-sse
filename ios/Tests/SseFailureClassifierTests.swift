@@ -43,6 +43,46 @@ final class SseFailureClassifierTests: XCTestCase {
 
         let errorWithHttpCode = NSError(domain: "NitroSse", code: 503, userInfo: nil)
         XCTAssertEqual(SseFailureClassifier.resolveHttpStatusCode(response: nil, nsError: errorWithHttpCode), 503)
+
+        let redirectError = NSError(domain: "NitroSse", code: 304, userInfo: nil)
+        XCTAssertEqual(
+            SseFailureClassifier.resolveHttpStatusCode(
+                response: makeHttpResponse(statusCode: 304),
+                nsError: redirectError
+            ),
+            304
+        )
+    }
+
+    /// CFNetwork numbers some transport errors like HTTP statuses, e.g. 310 = HTTPS proxy connection failure.
+    func testTransportErrorCodeInHttpRangeIsNotAnHttpStatus() {
+        for domain in [kCFErrorDomainCFNetwork as String, NSURLErrorDomain] {
+            let error = NSError(
+                domain: domain,
+                code: 310,
+                userInfo: [NSLocalizedDescriptionKey: "Proxy connection failed"]
+            )
+            let context = SseFailureClassifier.buildContext(error: error, response: nil, errorBody: nil)
+            XCTAssertNil(context.httpStatusCode, domain)
+            XCTAssertEqual(
+                SseFailureClassifier.disconnectCategory(for: context, hasAttemptParseError: false),
+                .networkError,
+                domain
+            )
+
+            let policy = SseFailurePolicyInput(
+                hasInterceptor: false,
+                nextAuthAttempt: 1,
+                maxAuthRetries: 3,
+                maxRetryIntervalSeconds: 30.0,
+                hasOpened: false
+            )
+            XCTAssertEqual(
+                SseFailureClassifier.classify(context: context, policy: policy),
+                .transientRetry(message: "Proxy connection failed", statusCode: nil, reason: .networkError),
+                domain
+            )
+        }
     }
 
     func testDisconnectReasonClassification() {
@@ -85,6 +125,7 @@ final class SseFailureClassifierTests: XCTestCase {
             nextAuthAttempt: 1,
             maxAuthRetries: 3,
             maxRetryIntervalSeconds: 30.0,
+            hasOpened: false,
             retryAfterJitterSeconds: 1.0
         )
 
@@ -94,7 +135,7 @@ final class SseFailureClassifierTests: XCTestCase {
         let ctx204 = SseFailureClassifier.buildContext(error: err204, response: resp204, errorBody: nil)
         XCTAssertEqual(
             SseFailureClassifier.classify(context: ctx204, policy: defaultPolicy),
-            .failAndStop(message: "No Content (204). Stopping.", statusCode: 204)
+            .failAndStop(message: "No Content (204). Stopping.", statusCode: 204, reason: .invalidResponse)
         )
 
         // 201 Created with text/event-stream must stop (non-200 2xx)
@@ -103,7 +144,11 @@ final class SseFailureClassifierTests: XCTestCase {
         let ctx201 = SseFailureClassifier.buildContext(error: err201, response: resp201, errorBody: nil)
         XCTAssertEqual(
             SseFailureClassifier.classify(context: ctx201, policy: defaultPolicy),
-            .failAndStop(message: "HTTP 201 is not a valid SSE response. Stopping.", statusCode: 201)
+            .failAndStop(
+                message: "HTTP 201 is not a valid SSE response. Stopping.",
+                statusCode: 201,
+                reason: .invalidResponse
+            )
         )
 
         // Invalid Content-Type (-2001)
@@ -112,7 +157,11 @@ final class SseFailureClassifierTests: XCTestCase {
         let ctxMime = SseFailureClassifier.buildContext(error: errMime, response: respMime, errorBody: nil)
         XCTAssertEqual(
             SseFailureClassifier.classify(context: ctxMime, policy: defaultPolicy),
-            .failAndStop(message: "Invalid Content-Type: expected text/event-stream. Stopping.", statusCode: -2001)
+            .failAndStop(
+                message: "Invalid Content-Type: expected text/event-stream. Stopping.",
+                statusCode: 200,
+                reason: .invalidResponse
+            )
         )
 
         // Parser Limit (-2003)
@@ -124,7 +173,7 @@ final class SseFailureClassifierTests: XCTestCase {
         let ctxLimit = SseFailureClassifier.buildContext(error: errLimit, response: nil, errorBody: nil)
         XCTAssertEqual(
             SseFailureClassifier.classify(context: ctxLimit, policy: defaultPolicy),
-            .failAndStop(message: "SSE event data exceeded limit", statusCode: -2003)
+            .failAndStop(message: "SSE event data exceeded limit", statusCode: nil, reason: .parserError)
         )
 
         // Fatal 400 with body
@@ -133,7 +182,7 @@ final class SseFailureClassifierTests: XCTestCase {
         let ctx400 = SseFailureClassifier.buildContext(error: err400, response: resp400, errorBody: "  Bad Request  ")
         XCTAssertEqual(
             SseFailureClassifier.classify(context: ctx400, policy: defaultPolicy),
-            .failAndStop(message: "Fatal Error (400): Bad Request", statusCode: 400)
+            .failAndStop(message: "Fatal Error (400): Bad Request", statusCode: 400, reason: .httpError)
         )
     }
 
@@ -146,18 +195,24 @@ final class SseFailureClassifierTests: XCTestCase {
             hasInterceptor: false,
             nextAuthAttempt: 1,
             maxAuthRetries: 3,
-            maxRetryIntervalSeconds: 30.0
+            maxRetryIntervalSeconds: 30.0,
+            hasOpened: false
         )
         XCTAssertEqual(
             SseFailureClassifier.classify(context: ctx401, policy: noInterceptorPolicy),
-            .failAndStop(message: "Auth Error (401) - No interceptor provided. Stopping.", statusCode: 401)
+            .failAndStop(
+                message: "Auth Error (401) - No interceptor provided. Stopping.",
+                statusCode: 401,
+                reason: .authError
+            )
         )
 
         let retryPolicy = SseFailurePolicyInput(
             hasInterceptor: true,
             nextAuthAttempt: 2,
             maxAuthRetries: 3,
-            maxRetryIntervalSeconds: 30.0
+            maxRetryIntervalSeconds: 30.0,
+            hasOpened: false
         )
         XCTAssertEqual(
             SseFailureClassifier.classify(context: ctx401, policy: retryPolicy),
@@ -168,7 +223,8 @@ final class SseFailureClassifierTests: XCTestCase {
             hasInterceptor: true,
             nextAuthAttempt: 4,
             maxAuthRetries: 3,
-            maxRetryIntervalSeconds: 30.0
+            maxRetryIntervalSeconds: 30.0,
+            hasOpened: false
         )
         XCTAssertEqual(
             SseFailureClassifier.classify(context: ctx401, policy: exhaustedPolicy),
@@ -182,6 +238,7 @@ final class SseFailureClassifierTests: XCTestCase {
             nextAuthAttempt: 1,
             maxAuthRetries: 3,
             maxRetryIntervalSeconds: 10.0,
+            hasOpened: false,
             retryAfterJitterSeconds: 1.0
         )
 
@@ -221,10 +278,10 @@ final class SseFailureClassifierTests: XCTestCase {
         let ctx500 = SseFailureClassifier.buildContext(error: err500, response: resp500, errorBody: " Gateway down ")
         XCTAssertEqual(
             SseFailureClassifier.classify(context: ctx500, policy: policy),
-            .transientRetry(message: "Server Error (500): Gateway down", statusCode: 500, markStale: false)
+            .transientRetry(message: "Server Error (500): Gateway down", statusCode: 500, reason: .httpError)
         )
 
-        // Timeout triggers stale state
+        // Timeout before open
         let errTimeout = NSError(
             domain: NSURLErrorDomain,
             code: NSURLErrorTimedOut,
@@ -235,8 +292,8 @@ final class SseFailureClassifierTests: XCTestCase {
             SseFailureClassifier.classify(context: ctxTimeout, policy: policy),
             .transientRetry(
                 message: "Timed out",
-                statusCode: Double(NSURLErrorTimedOut),
-                markStale: true
+                statusCode: nil,
+                reason: .connectTimeout
             )
         )
 
@@ -246,6 +303,7 @@ final class SseFailureClassifierTests: XCTestCase {
             nextAuthAttempt: 1,
             maxAuthRetries: 3,
             maxRetryIntervalSeconds: 10.0,
+            hasOpened: false,
             retryAfterJitterSeconds: 0.5
         )
         let resp429Zero = makeHttpResponse(statusCode: 429, headers: ["Retry-After": "0"])
@@ -268,7 +326,144 @@ final class SseFailureClassifierTests: XCTestCase {
         )
         XCTAssertEqual(
             SseFailureClassifier.classify(context: ctxLong400, policy: policy),
-            .failAndStop(message: "Fatal Error (400): " + String(repeating: "A", count: 256) + "…", statusCode: 400)
+            .failAndStop(
+                message: "Fatal Error (400): " + String(repeating: "A", count: 256) + "…",
+                statusCode: 400,
+                reason: .httpError
+            )
+        )
+    }
+
+    private struct ReasonCase {
+        let name: String
+        let error: NSError
+        var response: HTTPURLResponse?
+        var hasInterceptor = false
+        var nextAuthAttempt = 1
+        var hasOpened = false
+        let expected: SseEventReason
+    }
+
+    private func httpCase(
+        _ statusCode: Int,
+        _ expected: SseEventReason,
+        headers: [String: String]? = nil,
+        hasInterceptor: Bool = false,
+        nextAuthAttempt: Int = 1
+    ) -> ReasonCase {
+        return ReasonCase(
+            name: "HTTP \(statusCode) \(headers ?? [:]) interceptor=\(hasInterceptor) attempt=\(nextAuthAttempt)",
+            error: NSError(domain: "NitroSse", code: statusCode, userInfo: nil),
+            response: makeHttpResponse(statusCode: statusCode, headers: headers),
+            hasInterceptor: hasInterceptor,
+            nextAuthAttempt: nextAuthAttempt,
+            expected: expected
+        )
+    }
+
+    func testClassifyAttachesReason() {
+        let timeout = NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut, userInfo: nil)
+        let connectionLost = NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost, userInfo: nil)
+        let okResponse = makeHttpResponse(statusCode: 200, headers: ["Content-Type": "text/event-stream"])
+        let cases: [ReasonCase] = [
+            ReasonCase(name: "timeout before open", error: timeout, hasOpened: false, expected: .connectTimeout),
+            ReasonCase(name: "timeout after open", error: timeout, hasOpened: true, expected: .readTimeout),
+            ReasonCase(
+                name: "timeout after open with the 200 response",
+                error: timeout,
+                response: okResponse,
+                hasOpened: true,
+                expected: .readTimeout
+            ),
+            ReasonCase(name: "transport before open", error: connectionLost, hasOpened: false, expected: .networkError),
+            ReasonCase(name: "transport after open", error: connectionLost, hasOpened: true, expected: .networkError),
+            httpCase(408, .httpError),
+            httpCase(429, .httpError),
+            httpCase(429, .httpError, headers: ["Retry-After": "2"]),
+            httpCase(503, .httpError),
+            httpCase(503, .httpError, headers: ["Retry-After": "2"]),
+            httpCase(500, .httpError),
+            httpCase(400, .httpError),
+            httpCase(404, .httpError),
+            httpCase(401, .authError, hasInterceptor: true),
+            httpCase(403, .authError, hasInterceptor: true),
+            httpCase(401, .authError),
+            httpCase(403, .authError),
+            httpCase(401, .authLimit, hasInterceptor: true, nextAuthAttempt: 4),
+            httpCase(403, .authLimit, hasInterceptor: true, nextAuthAttempt: 4),
+            httpCase(204, .invalidResponse),
+            httpCase(201, .invalidResponse, headers: ["Content-Type": "text/event-stream"]),
+            httpCase(304, .invalidResponse),
+            httpCase(200, .invalidResponse, headers: ["Content-Type": "text/html"]),
+            ReasonCase(
+                name: "parser limit",
+                error: NSError(domain: "NitroSse", code: -2002, userInfo: nil),
+                response: okResponse,
+                hasOpened: true,
+                expected: .parserError
+            ),
+            // A timeout while reading an error body keeps the reason of the HTTP status.
+            ReasonCase(
+                name: "timeout with status 408",
+                error: timeout,
+                response: makeHttpResponse(statusCode: 408),
+                expected: .httpError
+            ),
+            ReasonCase(
+                name: "timeout with status 403 and interceptor",
+                error: timeout,
+                response: makeHttpResponse(statusCode: 403),
+                hasInterceptor: true,
+                expected: .authError
+            )
+        ]
+
+        for testCase in cases {
+            let context = SseFailureClassifier.buildContext(
+                error: testCase.error,
+                response: testCase.response,
+                errorBody: nil
+            )
+            let decision = SseFailureClassifier.classify(
+                context: context,
+                policy: SseFailurePolicyInput(
+                    hasInterceptor: testCase.hasInterceptor,
+                    nextAuthAttempt: testCase.nextAuthAttempt,
+                    maxAuthRetries: 3,
+                    maxRetryIntervalSeconds: 30.0,
+                    hasOpened: testCase.hasOpened
+                )
+            )
+            XCTAssertEqual(decision.reason, testCase.expected, testCase.name)
+            if testCase.name == "timeout with status 403 and interceptor" {
+                guard case .authRetry = decision else {
+                    XCTFail("Expected authRetry, got \(decision)")
+                    continue
+                }
+            }
+        }
+    }
+
+    func testClassifyStopsOnRedirectStatusThatWasNotFollowed() {
+        let context = SseFailureClassifier.buildContext(
+            error: NSError(domain: "NitroSse", code: 304, userInfo: nil),
+            response: makeHttpResponse(statusCode: 304),
+            errorBody: nil
+        )
+        let policy = SseFailurePolicyInput(
+            hasInterceptor: false,
+            nextAuthAttempt: 1,
+            maxAuthRetries: 3,
+            maxRetryIntervalSeconds: 30.0,
+            hasOpened: false
+        )
+        XCTAssertEqual(
+            SseFailureClassifier.classify(context: context, policy: policy),
+            .failAndStop(
+                message: "HTTP 304 is not a valid SSE response. Stopping.",
+                statusCode: 304,
+                reason: .invalidResponse
+            )
         )
     }
 }

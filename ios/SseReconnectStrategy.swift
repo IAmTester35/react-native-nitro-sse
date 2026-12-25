@@ -10,13 +10,23 @@ class SseReconnectStrategy {
     private var maxRetryInterval: TimeInterval = 30.0
     private var jitterFactor: Double = 0.5
     private(set) var maxReconnectAttempts: Int = -1  // -1 represents unlimited reconnection attempts.
+    private var minStableConnectionMs: Double = 10000
+
+    private struct OpenSession {
+        let openedAtMs: Double
+        var receivedData: Bool = false
+    }
+
+    /// The session currently open; consumed by `settleSession(nowMs:)`.
+    private var session: OpenSession?
 
     /// Configures reconnection parameters.
     func configure(
         retryIntervalMs: Double?,
         maxRetryIntervalMs: Double?,
         jitterFactor: Double?,
-        maxReconnectAttempts: Double?
+        maxReconnectAttempts: Double?,
+        minStableConnectionMs: Double?
     ) {
         if let retry = retryIntervalMs, retry.isFinite, retry >= 0 {
             self.retryInterval = retry / 1000.0
@@ -44,6 +54,12 @@ class SseReconnectStrategy {
             }
         } else {
             self.maxReconnectAttempts = -1
+        }
+
+        if let minStable = minStableConnectionMs, minStable.isFinite, minStable >= 0 {
+            self.minStableConnectionMs = minStable
+        } else {
+            self.minStableConnectionMs = 10000
         }
     }
 
@@ -82,10 +98,33 @@ class SseReconnectStrategy {
         return delay.isFinite ? max(delay, 1.0) : max(maxRetryInterval, 1.0)
     }
 
-    /// Resets attempt count and backoff exponent after a successful connection open.
+    var hasOpenSession: Bool { session != nil }
+
+    func markSessionOpened(nowMs: Double) {
+        session = OpenSession(openedAtMs: nowMs)
+    }
+
+    /// Records a data event; comments, `retry:` and lone `id:` fields do not count. No-op without an open session.
+    func markDataReceived() {
+        session?.receivedData = true
+    }
+
+    /// Ends the current session. Resets the backoff and attempt counters if it proved stable: it received
+    /// data or stayed open for `minStableConnectionMs`. Returns whether it was stable.
+    func settleSession(nowMs: Double) -> Bool {
+        let stable = session.map { $0.receivedData || nowMs - $0.openedAtMs >= minStableConnectionMs } ?? false
+        session = nil
+        if stable {
+            reset()
+        }
+        return stable
+    }
+
+    /// Clears the backoff exponent, the attempt counter and any open session.
     func reset() {
         backoffCounter = 0
         currentReconnectAttempts = 0
+        session = nil
     }
 
     /// Updates base retry interval when server sends a 'retry: <ms>' directive.

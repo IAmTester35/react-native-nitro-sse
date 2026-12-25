@@ -65,7 +65,7 @@ internal class SseEventParser {
         eventType = nil
         lastEventIdBuffer = lastEventId
         idUpdatedInCurrentEvent = false
-        let error = NSError(domain: "NitroSse", code: code, userInfo: [NSLocalizedDescriptionKey: message])
+        let error = NSError(domain: nitroSseErrorDomain, code: code, userInfo: [NSLocalizedDescriptionKey: message])
         delegate?.parserDidFail(error: error)
     }
 

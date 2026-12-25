@@ -1,5 +1,4 @@
 import Foundation
-import NitroModules
 
 /// Buffers incoming SSE events to batch bridge dispatches to JavaScript, reducing JSI overhead.
 /// All mutating operations must be synchronized on the associated `SseDispatcher`.
@@ -96,19 +95,5 @@ class SseEventBuffer {
         dispatcher?.assertOnQueue()
         cancelPendingTimer()
         eventBuffer.removeAll()
-    }
-
-    /// Converts a raw JSON payload string into a Nitro `AnyMap`.
-    /// Returns `nil` if payload is not a valid JSON dictionary required by `AnyMap`.
-    static func parseJsonToAnyMap(_ data: String) -> AnyMap? {
-        guard let jsonData = data.data(using: .utf8) else { return nil }
-        do {
-            if let dictionary = try JSONSerialization.jsonObject(with: jsonData, options: []) as? [String: Any?] {
-                return AnyMap.fromDictionaryIgnoreIncompatible(dictionary)
-            }
-        } catch {
-            // Silently return nil without blocking dispatcher on synchronous console logging
-        }
-        return nil
     }
 }

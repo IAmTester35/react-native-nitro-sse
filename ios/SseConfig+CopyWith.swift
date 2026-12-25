@@ -16,9 +16,8 @@ extension SseConfig {
         jitterFactor: Double?? = nil,
         maxReconnectAttempts: Double?? = nil,
         maxAuthRetries: Double?? = nil,
-        autoParseJSON: Bool?? = nil,
         monitorNetwork: Bool?? = nil,
-        mock: SseMockConfig?? = nil
+        minStableConnectionMs: Double?? = nil
     ) -> SseConfig {
         let newUrl: String = url ?? self.url
         let newMethod: HttpMethod? = method ?? self.method
@@ -34,9 +33,8 @@ extension SseConfig {
         let newJitterFactor: Double? = jitterFactor ?? self.jitterFactor
         let newMaxReconnectAttempts: Double? = maxReconnectAttempts ?? self.maxReconnectAttempts
         let newMaxAuthRetries: Double? = maxAuthRetries ?? self.maxAuthRetries
-        let newAutoParseJSON: Bool? = autoParseJSON ?? self.autoParseJSON
         let newMonitorNetwork: Bool? = monitorNetwork ?? self.monitorNetwork
-        let newMock: SseMockConfig? = mock ?? self.mock
+        let newMinStableConnectionMs: Double? = minStableConnectionMs ?? self.minStableConnectionMs
 
         return SseConfig(
             url: newUrl,
@@ -53,9 +51,8 @@ extension SseConfig {
             jitterFactor: newJitterFactor,
             maxReconnectAttempts: newMaxReconnectAttempts,
             maxAuthRetries: newMaxAuthRetries,
-            autoParseJSON: newAutoParseJSON,
             monitorNetwork: newMonitorNetwork,
-            mock: newMock
+            minStableConnectionMs: newMinStableConnectionMs
         )
     }
 }

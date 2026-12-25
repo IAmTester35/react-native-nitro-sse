@@ -22,9 +22,8 @@ class NitroSseIntegrationTests: XCTestCase {
             jitterFactor: 0.0,
             maxReconnectAttempts: 3,
             maxAuthRetries: 3,
-            autoParseJSON: true,
             monitorNetwork: false,
-            mock: nil
+            minStableConnectionMs: nil
         )
     }
 

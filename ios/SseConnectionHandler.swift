@@ -4,7 +4,7 @@ import Foundation
 protocol SseConnectionDelegate: AnyObject {
     func connectionDidOpen(response: HTTPURLResponse, attemptVersion: Int)
     func connectionDidClose(attemptVersion: Int)
-    func connectionDidReceiveMessage(eventType: String, data: String, lastEventId: String, attemptVersion: Int)
+    func connectionDidReceiveMessage(eventType: String?, data: String, lastEventId: String?, attemptVersion: Int)
     func connectionDidReceiveComment(_ comment: String, attemptVersion: Int)
     func connectionDidReceiveRetry(retryMs: Int64, attemptVersion: Int)
     func connectionDidFail(error: Error, response: HTTPURLResponse?, errorBody: String?, attemptVersion: Int)
@@ -145,7 +145,7 @@ internal class RealSseEventSource: NSObject, SseEventSource {
             if self.isCollectingErrorBody, let resp = self.pendingErrorResponse {
                 self.isCollectingErrorBody = false
                 let error = NSError(
-                    domain: "NitroSse",
+                    domain: nitroSseErrorDomain,
                     code: resp.statusCode,
                     userInfo: [NSLocalizedDescriptionKey: "HTTP \(resp.statusCode)"]
                 )
@@ -191,7 +191,7 @@ extension RealSseEventSource: URLSessionDataDelegate {
         // WHATWG EventSource Section 7: HTTP 204 No Content explicitly fails connection and halts reconnection
         if statusCode == 204 {
             let error = NSError(
-                domain: "NitroSse",
+                domain: nitroSseErrorDomain,
                 code: 204,
                 userInfo: [NSLocalizedDescriptionKey: "HTTP 204 No Content"]
             )
@@ -202,7 +202,7 @@ extension RealSseEventSource: URLSessionDataDelegate {
 
         if statusCode < 400 || httpResponse.expectedContentLength == 0 {
             let error = NSError(
-                domain: "NitroSse",
+                domain: nitroSseErrorDomain,
                 code: statusCode,
                 userInfo: [NSLocalizedDescriptionKey: "HTTP \(statusCode)"]
             )
@@ -235,7 +235,7 @@ extension RealSseEventSource: URLSessionDataDelegate {
             (httpResponse.allHeaderFields["Content-Type"] as? String) ?? ""
         guard SseFailureClassifier.isEventStreamMimeType(contentType) else {
             let error = NSError(
-                domain: "NitroSse",
+                domain: nitroSseErrorDomain,
                 code: -2001,
                 userInfo: [
                     NSLocalizedDescriptionKey:
@@ -272,7 +272,7 @@ extension RealSseEventSource: URLSessionDataDelegate {
 
             guard let httpResponse = response as? HTTPURLResponse else {
                 let error = NSError(
-                    domain: "NitroSse",
+                    domain: nitroSseErrorDomain,
                     code: -1,
                     userInfo: [NSLocalizedDescriptionKey: "Invalid non-HTTP response"]
                 )
@@ -296,7 +296,7 @@ extension RealSseEventSource: URLSessionDataDelegate {
                     let resp = self.pendingErrorResponse
                     let statusCode = resp?.statusCode ?? 500
                     let error = NSError(
-                        domain: "NitroSse",
+                        domain: nitroSseErrorDomain,
                         code: statusCode,
                         userInfo: [NSLocalizedDescriptionKey: "HTTP \(statusCode)"]
                     )
@@ -333,7 +333,7 @@ extension RealSseEventSource: URLSessionDataDelegate {
                 let resp = self.pendingErrorResponse
                 let statusCode = resp?.statusCode ?? 500
                 let finalError = error ?? NSError(
-                    domain: "NitroSse",
+                    domain: nitroSseErrorDomain,
                     code: statusCode,
                     userInfo: [NSLocalizedDescriptionKey: "HTTP \(statusCode)"]
                 )
@@ -368,9 +368,9 @@ extension RealSseEventSource: SseEventParserDelegate {
         dispatcher.assertOnQueue()
         guard !isCancelled, !isTerminalDispatched else { return }
         delegate?.connectionDidReceiveMessage(
-            eventType: type ?? "message",
+            eventType: type,
             data: data,
-            lastEventId: id ?? "",
+            lastEventId: id,
             attemptVersion: attemptVersion
         )
     }

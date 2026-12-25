@@ -15,7 +15,8 @@ class NitroSseTests: XCTestCase {
             retryIntervalMs: 1000.0,
             maxRetryIntervalMs: 30000.0,
             jitterFactor: 0.5,
-            maxReconnectAttempts: nil
+            maxReconnectAttempts: nil,
+            minStableConnectionMs: nil
         )
         
         // Counter 0 (Base 1.0s, Jitter 0.5): expected delay range [0.5s, 1.5s].
@@ -37,7 +38,7 @@ class NitroSseTests: XCTestCase {
     /// A hostile or misconfigured server must not be able to freeze reconnects with a huge `retry:` (parity with Web).
     func testServerRetryIsCappedByMaxRetryIntervalOnCleanClose() {
         let strategy = SseReconnectStrategy()
-        strategy.configure(retryIntervalMs: 1000, maxRetryIntervalMs: 30000, jitterFactor: 0, maxReconnectAttempts: nil)
+        strategy.configure(retryIntervalMs: 1000, maxRetryIntervalMs: 30000, jitterFactor: 0, maxReconnectAttempts: nil, minStableConnectionMs: nil)
 
         strategy.updateRetryInterval(120_000)
         XCTAssertEqual(strategy.nextDelay(isError: false), 30.0)
@@ -52,7 +53,7 @@ class NitroSseTests: XCTestCase {
 
     func testServerRetryCapAppliesBeforeJitter() {
         let strategy = SseReconnectStrategy()
-        strategy.configure(retryIntervalMs: 1000, maxRetryIntervalMs: 30000, jitterFactor: 0.5, maxReconnectAttempts: nil)
+        strategy.configure(retryIntervalMs: 1000, maxRetryIntervalMs: 30000, jitterFactor: 0.5, maxReconnectAttempts: nil, minStableConnectionMs: nil)
         strategy.updateRetryInterval(9_000_000_000_000_000_000)
         for _ in 0..<50 {
             let delay = strategy.nextDelay(isError: false)
@@ -67,7 +68,8 @@ class NitroSseTests: XCTestCase {
             retryIntervalMs: 1000.0,
             maxRetryIntervalMs: 30000.0,
             jitterFactor: 0.0,
-            maxReconnectAttempts: 3.0
+            maxReconnectAttempts: 3.0,
+            minStableConnectionMs: nil
         )
         
         XCTAssertFalse(strategy.hasReachedMaxAttempts())
@@ -85,7 +87,8 @@ class NitroSseTests: XCTestCase {
             retryIntervalMs: 1000.0,
             maxRetryIntervalMs: 30000.0,
             jitterFactor: 0.0,
-            maxReconnectAttempts: 3.0
+            maxReconnectAttempts: 3.0,
+            minStableConnectionMs: nil
         )
         
         _ = strategy.nextDelay(isError: true)
@@ -103,7 +106,8 @@ class NitroSseTests: XCTestCase {
             retryIntervalMs: 1000.0,
             maxRetryIntervalMs: 30000.0,
             jitterFactor: 0.0,
-            maxReconnectAttempts: 2.0
+            maxReconnectAttempts: 2.0,
+            minStableConnectionMs: nil
         )
         
         XCTAssertFalse(strategy.hasReachedMaxAttempts())
@@ -122,7 +126,8 @@ class NitroSseTests: XCTestCase {
             retryIntervalMs: .nan,
             maxRetryIntervalMs: -100.0,
             jitterFactor: 2.5,
-            maxReconnectAttempts: .infinity
+            maxReconnectAttempts: .infinity,
+            minStableConnectionMs: nil
         )
         
         let mirror = Mirror(reflecting: strategy)
@@ -135,6 +140,70 @@ class NitroSseTests: XCTestCase {
         XCTAssertEqual(maxRetryInterval, 30.0)
         XCTAssertEqual(jitterFactor, 1.0)
         XCTAssertEqual(maxReconnectAttempts, -1)
+    }
+
+    private func makeStableSessionStrategy(minStableConnectionMs: Double?) -> SseReconnectStrategy {
+        let strategy = SseReconnectStrategy()
+        strategy.configure(
+            retryIntervalMs: 1000,
+            maxRetryIntervalMs: 30000,
+            jitterFactor: 0,
+            maxReconnectAttempts: -1,
+            minStableConnectionMs: minStableConnectionMs
+        )
+        return strategy
+    }
+
+    func testSettleSessionResetsBackoffOnlyForStableSessions() {
+        let strategy = makeStableSessionStrategy(minStableConnectionMs: 10000)
+
+        XCTAssertFalse(strategy.settleSession(nowMs: 0), "Never opened")
+        XCTAssertEqual(strategy.nextDelay(isError: true), 1.0)
+        XCTAssertEqual(strategy.nextDelay(isError: true), 2.0)
+
+        strategy.markSessionOpened(nowMs: 100_000)
+        XCTAssertTrue(strategy.hasOpenSession)
+        XCTAssertFalse(strategy.settleSession(nowMs: 109_999), "9,999 ms without data")
+        XCTAssertFalse(strategy.hasOpenSession)
+        XCTAssertEqual(strategy.nextDelay(isError: true), 4.0, "Counter kept")
+
+        strategy.markSessionOpened(nowMs: 200_000)
+        XCTAssertTrue(strategy.settleSession(nowMs: 210_000), "Exactly 10,000 ms")
+        XCTAssertEqual(strategy.nextDelay(isError: true), 1.0, "Counter reset")
+        XCTAssertEqual(strategy.nextDelay(isError: true), 2.0)
+
+        strategy.markSessionOpened(nowMs: 300_000)
+        strategy.markDataReceived()
+        XCTAssertTrue(strategy.settleSession(nowMs: 300_001), "Data makes the session stable immediately")
+        XCTAssertEqual(strategy.nextDelay(isError: true), 1.0)
+
+        XCTAssertFalse(strategy.settleSession(nowMs: 999_999), "Settle consumed the session")
+        strategy.markDataReceived() // no-op without an open session
+        XCTAssertFalse(strategy.settleSession(nowMs: 0))
+        strategy.markSessionOpened(nowMs: 400_000)
+        XCTAssertFalse(strategy.settleSession(nowMs: 400_001), "The no-op must not leak into the next session")
+
+        strategy.markSessionOpened(nowMs: 500_000)
+        strategy.markDataReceived()
+        strategy.reset()
+        XCTAssertFalse(strategy.hasOpenSession)
+        XCTAssertFalse(strategy.settleSession(nowMs: 999_999), "reset() clears the session marks")
+    }
+
+    func testSettleSessionTreatsEveryOpenedSessionAsStableWhenMinStableConnectionMsIsZero() {
+        let strategy = makeStableSessionStrategy(minStableConnectionMs: 0)
+        strategy.markSessionOpened(nowMs: 5)
+        XCTAssertTrue(strategy.settleSession(nowMs: 5))
+    }
+
+    func testInvalidMinStableConnectionMsFallsBackTo10000() {
+        for value: Double? in [.nan, -1, .infinity, nil] {
+            let strategy = makeStableSessionStrategy(minStableConnectionMs: value)
+            strategy.markSessionOpened(nowMs: 0)
+            XCTAssertFalse(strategy.settleSession(nowMs: 9_999), "value: \(String(describing: value))")
+            strategy.markSessionOpened(nowMs: 0)
+            XCTAssertTrue(strategy.settleSession(nowMs: 10_000), "value: \(String(describing: value))")
+        }
     }
 
     func testRetryAfterDateParsing() {
@@ -176,7 +245,7 @@ class NitroSseTests: XCTestCase {
             flushedBatches.append(events)
         }
         
-        let mockEvent = SseEvent(type: .message, data: "test", parsedData: nil, id: "1", event: "message", message: nil, statusCode: 200, retry: nil, state: nil)
+        let mockEvent = SseEvent(type: .message, data: "test", id: "1", event: "message", message: nil, statusCode: nil, retry: nil, state: nil, reason: nil)
         
         // Buffer holds items below maxBufferSize threshold without flushing.
         buffer.push(mockEvent)
@@ -198,7 +267,7 @@ class NitroSseTests: XCTestCase {
             flushedEvents.append(contentsOf: events)
         }
         
-        let mockEvent = SseEvent(type: .message, data: "test", parsedData: nil, id: "1", event: "message", message: nil, statusCode: 200, retry: nil, state: nil)
+        let mockEvent = SseEvent(type: .message, data: "test", id: "1", event: "message", message: nil, statusCode: nil, retry: nil, state: nil, reason: nil)
         
         dispatcher.async {
             buffer.push(mockEvent)
@@ -219,7 +288,7 @@ class NitroSseTests: XCTestCase {
             didFlush = true
         }
         
-        let mockEvent = SseEvent(type: .message, data: "test", parsedData: nil, id: "1", event: "message", message: nil, statusCode: 200, retry: nil, state: nil)
+        let mockEvent = SseEvent(type: .message, data: "test", id: "1", event: "message", message: nil, statusCode: nil, retry: nil, state: nil, reason: nil)
         
         buffer.push(mockEvent)
         buffer.push(mockEvent)
@@ -238,13 +307,13 @@ class NitroSseTests: XCTestCase {
             flushedEvents.append(contentsOf: events)
         }
         
-        let mockEvent = SseEvent(type: .message, data: "test", parsedData: nil, id: "1", event: "message", message: nil, statusCode: 200, retry: nil, state: nil)
+        let mockEvent = SseEvent(type: .message, data: "test", id: "1", event: "message", message: nil, statusCode: nil, retry: nil, state: nil, reason: nil)
         
         buffer.push(mockEvent)
         buffer.clear()
         
         // Verifies event pushing during dispatcher teardown does not flush unhandled payloads.
-        let closeEvent = SseEvent(type: .state, data: nil, parsedData: nil, id: nil, event: nil, message: nil, statusCode: nil, retry: nil, state: .closed)
+        let closeEvent = SseEvent(type: .state, data: nil, id: nil, event: nil, message: nil, statusCode: nil, retry: nil, state: .closed, reason: nil)
         buffer.push(closeEvent)
         
         dispatcher.executeAllPendingBlocks()
@@ -273,28 +342,6 @@ class NitroSseTests: XCTestCase {
         XCTAssertEqual(infMaxBuffer, 1000)
     }
 
-    func testJsonParsingLogic() {
-        let invalid = SseEventBuffer.parseJsonToAnyMap("{ bad json }")
-        XCTAssertNil(invalid)
-        
-        let valid = SseEventBuffer.parseJsonToAnyMap("{\"name\":\"Nitro\"}")
-        XCTAssertNotNil(valid)
-    }
-
-    func testJsonParsingArrayEdgeCase() {
-        // `parseJsonToAnyMap` expects a JSON dictionary to map to Nitro `AnyMap`; arrays are rejected.
-        let arrayJson = SseEventBuffer.parseJsonToAnyMap("[\"a\", \"b\"]")
-        XCTAssertNil(arrayJson)
-    }
-
-    func testJsonParsingNonDictionaryRoots() {
-        XCTAssertNil(SseEventBuffer.parseJsonToAnyMap("\"just a string\""))
-        XCTAssertNil(SseEventBuffer.parseJsonToAnyMap("12345"))
-        XCTAssertNil(SseEventBuffer.parseJsonToAnyMap("true"))
-        XCTAssertNil(SseEventBuffer.parseJsonToAnyMap("null"))
-        XCTAssertNil(SseEventBuffer.parseJsonToAnyMap(""))
-    }
-
     func testEventBufferNoBatching() {
         let buffer = SseEventBuffer()
         let dispatcher = MockSseDispatcher()
@@ -304,7 +351,7 @@ class NitroSseTests: XCTestCase {
             flushedCount += 1
         }
         
-        let mockEvent = SseEvent(type: .message, data: "test", parsedData: nil, id: "1", event: "message", message: nil, statusCode: 200, retry: nil, state: nil)
+        let mockEvent = SseEvent(type: .message, data: "test", id: "1", event: "message", message: nil, statusCode: nil, retry: nil, state: nil, reason: nil)
         
         buffer.push(mockEvent)
         XCTAssertEqual(flushedCount, 1, "Should flush immediately when batching is disabled")
@@ -320,7 +367,7 @@ class NitroSseTests: XCTestCase {
             flushedBatches.append(events)
         }
         
-        let mockEvent = SseEvent(type: .message, data: "test", parsedData: nil, id: "1", event: "message", message: nil, statusCode: 200, retry: nil, state: nil)
+        let mockEvent = SseEvent(type: .message, data: "test", id: "1", event: "message", message: nil, statusCode: nil, retry: nil, state: nil, reason: nil)
         buffer.push(mockEvent)
         buffer.push(mockEvent)
         buffer.push(mockEvent)
@@ -458,9 +505,8 @@ class NitroSseTests: XCTestCase {
             jitterFactor: 0.5,
             maxReconnectAttempts: nil,
             maxAuthRetries: 3,
-            autoParseJSON: true,
             monitorNetwork: true,
-            mock: nil
+            minStableConnectionMs: nil
         )
         
         let newConfig = config.copyWith(
@@ -473,7 +519,6 @@ class NitroSseTests: XCTestCase {
         XCTAssertEqual(newConfig.headers?["C"], "D")
         XCTAssertEqual(newConfig.batchingIntervalMs, 500)
         XCTAssertEqual(newConfig.connectionTimeoutMs, 15000)
-        XCTAssertEqual(newConfig.autoParseJSON, true)
     }
 
     // MARK: - SseConnectionHandler Tests
@@ -484,7 +529,7 @@ class NitroSseTests: XCTestCase {
         var onFailure: ((Int) -> Void)?
         func connectionDidOpen(response: HTTPURLResponse, attemptVersion: Int) { didOpen = true }
         func connectionDidClose(attemptVersion: Int) { didClose = true }
-        func connectionDidReceiveMessage(eventType: String, data: String, lastEventId: String, attemptVersion: Int) {}
+        func connectionDidReceiveMessage(eventType: String?, data: String, lastEventId: String?, attemptVersion: Int) {}
         func connectionDidReceiveComment(_ comment: String, attemptVersion: Int) {}
         func connectionDidFail(error: Error, response: HTTPURLResponse?, errorBody: String?, attemptVersion: Int) {
             failureCount += 1
@@ -508,9 +553,8 @@ class NitroSseTests: XCTestCase {
             jitterFactor: 0.5,
             maxReconnectAttempts: nil,
             maxAuthRetries: 3,
-            autoParseJSON: true,
             monitorNetwork: true,
-            mock: nil
+            minStableConnectionMs: nil
         )
         
         let delegate = MockSseConnectionDelegate()
@@ -547,9 +591,8 @@ class NitroSseTests: XCTestCase {
             jitterFactor: 0.5,
             maxReconnectAttempts: nil,
             maxAuthRetries: 3,
-            autoParseJSON: false,
             monitorNetwork: false,
-            mock: nil
+            minStableConnectionMs: nil
         )
         let delegate = MockSseConnectionDelegate()
         let firstFailure = expectation(description: "Initial connection failure is forwarded")
@@ -603,9 +646,8 @@ class NitroSseTests: XCTestCase {
             jitterFactor: 0.5,
             maxReconnectAttempts: nil,
             maxAuthRetries: 3,
-            autoParseJSON: false,
             monitorNetwork: false,
-            mock: nil
+            minStableConnectionMs: nil
         )
         
         let delegate = MockSseConnectionDelegate()
@@ -701,20 +743,28 @@ class NitroSseTests: XCTestCase {
     func testReconnectStrategyOverflowWithZeroAndNonZeroRetryIntervalNeverReturnsNaN() {
         let strategy = SseReconnectStrategy()
 
-        strategy.configure(retryIntervalMs: 0.0, maxRetryIntervalMs: 30000.0, jitterFactor: 0.5, maxReconnectAttempts: -1)
+        strategy.configure(retryIntervalMs: 0.0, maxRetryIntervalMs: 30000.0, jitterFactor: 0.5, maxReconnectAttempts: -1, minStableConnectionMs: nil)
         for attempt in 0..<1030 {
             let delay = strategy.nextDelay(isError: true)
             XCTAssertTrue(delay.isFinite, "Attempt \(attempt) delay must be finite (got \(delay))")
             XCTAssertEqual(delay, 1.0, accuracy: 0.0001)
         }
 
-        strategy.configure(retryIntervalMs: 1000.0, maxRetryIntervalMs: 30000.0, jitterFactor: 0.0, maxReconnectAttempts: -1)
+        strategy.configure(retryIntervalMs: 1000.0, maxRetryIntervalMs: 30000.0, jitterFactor: 0.0, maxReconnectAttempts: -1, minStableConnectionMs: nil)
         for attempt in 0..<1030 {
             let delay = strategy.nextDelay(isError: true)
             XCTAssertTrue(delay.isFinite, "Attempt \(attempt) delay must be finite")
             XCTAssertGreaterThanOrEqual(delay, 1.0)
             XCTAssertLessThanOrEqual(delay, 30.0)
         }
+    }
+
+    func testMonotonicNowMsAdvancesInMilliseconds() {
+        let start = NitroSse.monotonicNowMs()
+        Thread.sleep(forTimeInterval: 0.05)
+        let elapsed = NitroSse.monotonicNowMs() - start
+        XCTAssertGreaterThanOrEqual(elapsed, 40)
+        XCTAssertLessThan(elapsed, 2000)
     }
 
     func testEventBufferCapsOversizedMaxBufferSizeAtPow2_63WithoutTrapping() {

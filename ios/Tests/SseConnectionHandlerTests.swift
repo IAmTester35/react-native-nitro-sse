@@ -30,9 +30,8 @@ final class SseConnectionHandlerTests: XCTestCase {
             jitterFactor: 0.0,
             maxReconnectAttempts: nil,
             maxAuthRetries: 3,
-            autoParseJSON: false,
             monitorNetwork: false,
-            mock: nil
+            minStableConnectionMs: nil
         )
     }
     
@@ -44,7 +43,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         var failedError: Error?
         var failedResponse: HTTPURLResponse?
         var failedErrorBody: String?
-        var receivedMessages: [(type: String, data: String, lastEventId: String)] = []
+        var receivedMessages: [(type: String?, data: String, lastEventId: String?)] = []
         var receivedComments: [String] = []
         var receivedRetries: [Int64] = []
         var updatedLastEventIds: [String?] = []
@@ -66,7 +65,7 @@ final class SseConnectionHandlerTests: XCTestCase {
             onClose?()
         }
         
-        func connectionDidReceiveMessage(eventType: String, data: String, lastEventId: String, attemptVersion: Int) {
+        func connectionDidReceiveMessage(eventType: String?, data: String, lastEventId: String?, attemptVersion: Int) {
             receivedMessages.append((type: eventType, data: data, lastEventId: lastEventId))
             onMessage?()
         }
@@ -514,6 +513,43 @@ final class SseConnectionHandlerTests: XCTestCase {
         
         wait(for: [messageExp], timeout: 2.0)
         XCTAssertEqual(delegate.receivedMessages.first?.data, "redirected_ok")
+    }
+
+    func testUnnamedEventPassesNilTypeAndNilIdToDelegate() {
+        let config = createTestConfig()
+        let delegate = TestDelegate()
+        let dispatcher = MockSseDispatcher()
+
+        let messageExp = expectation(description: "Unnamed event received")
+        delegate.onMessage = { messageExp.fulfill() }
+
+        MockURLProtocol.setHandler { request in
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "text/event-stream"]
+            )!
+            let chunk = "data: hi\n\n".data(using: .utf8)!
+            return (response, [chunk], 0.0)
+        }
+
+        let source = SseConnectionHandler.createEventSource(
+            url: URL(string: config.url)!,
+            config: config,
+            lastProcessedId: nil,
+            delegate: delegate,
+            attemptVersion: 1,
+            dispatcher: dispatcher,
+            protocolClasses: [MockURLProtocol.self]
+        )
+        defer { source.stop() }
+
+        wait(for: [messageExp], timeout: 2.0)
+        XCTAssertEqual(delegate.receivedMessages.count, 1)
+        XCTAssertEqual(delegate.receivedMessages.first?.data, "hi")
+        XCTAssertNil(delegate.receivedMessages.first?.type)
+        XCTAssertNil(delegate.receivedMessages.first?.lastEventId)
     }
 
     func testRedirect302FollowsRedirect() {
