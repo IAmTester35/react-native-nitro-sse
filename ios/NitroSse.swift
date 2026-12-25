@@ -163,7 +163,7 @@ class NitroSse: HybridNitroSseSpec {
     /// Sets the Last-Event-ID header to resume streaming from a specific event boundary.
     func setLastProcessedId(id: String) {
         dispatcher.async {
-            self.lastProcessedId = id
+            self.lastProcessedId = id.isEmpty ? nil : id
         }
     }
 
@@ -256,6 +256,7 @@ class NitroSse: HybridNitroSseSpec {
             guard self.config != nil else { return }
             self.stopInternal(emitClosed: false)
             self.isRunning = true
+            self.isReconnecting = true
             // An explicit restart grants a fresh retry budget (auth counter + backoff), matching start() and Web.
             self.startConnectionAttempt(state: .reconnecting, resetRetryState: true)
         }
@@ -573,7 +574,6 @@ extension NitroSse {
         self.metrics.recordConnectionAttemptStart(now: Date().timeIntervalSince1970 * 1000)
         self.currentAttemptHasParseError = false
 
-        self.updateState(.connecting)
         self.finishActiveRequestInspector()
 
         let request = SseConnectionHandler.createRequest(url: url, config: config, lastProcessedId: lastProcessedId)
