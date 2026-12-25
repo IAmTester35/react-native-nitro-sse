@@ -6,7 +6,8 @@ const PORT = 33333;
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Headers':
+    'Content-Type, Authorization, Cache-Control, Last-Event-ID',
 };
 
 let lastSeenAuthKey = null;
@@ -196,7 +197,7 @@ const server = http.createServer((req, res) => {
       }
     }, 2000);
 
-    req.on('close', () => {
+    res.on('close', () => {
       console.log('Client disconnected');
       clearInterval(interval);
     });
@@ -243,7 +244,7 @@ const server = http.createServer((req, res) => {
       }
     }, 1000);
 
-    req.on('close', () => {
+    res.on('close', () => {
       clearInterval(interval);
       gzip.end();
     });

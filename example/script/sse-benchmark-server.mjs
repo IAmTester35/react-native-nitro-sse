@@ -282,7 +282,7 @@ const server = http.createServer((req, res) => {
 
     sendBatch();
 
-    req.on('close', () => {
+    res.on('close', () => {
       isClosed = true;
       if (timer) clearTimeout(timer);
       console.log(`[SSE Server] Connection closed by client (Sent: ${sent}).`);
