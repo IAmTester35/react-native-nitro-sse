@@ -22,6 +22,9 @@ on:
     types:
       - checks_requested
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -65,7 +68,6 @@ jobs:
 
     env:
       TURBO_CACHE_DIR: .turbo/android
-      turbo_cache_hit: 0
 
     steps:
       - name: Checkout
@@ -86,14 +88,6 @@ jobs:
           key: ${{ runner.os }}-turborepo-android-${{ hashFiles('yarn.lock') }}-v2
           restore-keys: |
             ${{ runner.os }}-turborepo-android-
-
-      - name: Check turborepo cache for Android
-        run: |
-          TURBO_CACHE_STATUS=$(node -p "($(yarn turbo run build:android --cache-dir="${{ env.TURBO_CACHE_DIR }}" --dry=json)).tasks.find(t => t.task === 'build:android').cache.status")
-
-          if [[ $TURBO_CACHE_STATUS == "HIT" ]]; then
-            echo "turbo_cache_hit=1" >> $GITHUB_ENV
-          fi
 
       - name: Install JDK
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -145,7 +139,6 @@ jobs:
       TURBO_CACHE_DIR: .turbo/ios
       RCT_USE_RN_DEP: 1
       RCT_USE_PREBUILT_RNCORE: 1
-      turbo_cache_hit: 0
 
     steps:
       - name: Checkout
@@ -166,14 +159,6 @@ jobs:
           key: ${{ runner.os }}-turborepo-ios-${{ hashFiles('yarn.lock') }}-v2
           restore-keys: |
             ${{ runner.os }}-turborepo-ios-
-
-      - name: Check turborepo cache for iOS
-        run: |
-          TURBO_CACHE_STATUS=$(node -p "($(yarn turbo run build:ios --cache-dir="${{ env.TURBO_CACHE_DIR }}" --dry=json)).tasks.find(t => t.task === 'build:ios').cache.status")
-
-          if [[ $TURBO_CACHE_STATUS == "HIT" ]]; then
-            echo "turbo_cache_hit=1" >> $GITHUB_ENV
-          fi
 
       - name: Use appropriate Xcode version
         uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
@@ -205,13 +190,7 @@ jobs:
           DERIVED_DATA="$RUNNER_TEMP/DerivedData"
           echo "DERIVED_DATA=$DERIVED_DATA" >> "$GITHUB_ENV"
 
-          SIM_ID=$(xcrun simctl list devices available -j | node -e "const d = JSON.parse(require('fs').readFileSync(0, 'utf8')); const all = Object.values(d.devices).flat(); const iphone = all.find(x => x.isAvailable && x.name.startsWith('iPhone')); if (iphone) process.stdout.write(iphone.udid);")
-          if [[ -n "$SIM_ID" ]]; then
-            DESTINATION="id=$SIM_ID"
-          else
-            DESTINATION="platform=iOS Simulator,name=iPhone 16e"
-          fi
-          (cd example/ios && xcodebuild test -workspace NitroSseExample.xcworkspace -scheme NitroSse-Unit-Tests -sdk iphonesimulator -destination "$DESTINATION" -derivedDataPath "$DERIVED_DATA")
+          bash scripts/test-ios.sh -derivedDataPath "$DERIVED_DATA"
 
       - name: Run Periphery
         run: |

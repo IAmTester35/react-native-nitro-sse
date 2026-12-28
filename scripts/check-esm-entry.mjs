@@ -1,6 +1,7 @@
-// Checks the built ESM output in lib/module. Run `yarn prepare` first.
-// 1. Every relative specifier is fully specified and names an existing file (strict ESM).
+// Checks the built output in lib. Run `yarn prepare` first.
+// 1. Every relative specifier in lib/module is fully specified and names an existing file (strict ESM).
 // 2. The Web entry imports in Node and never reaches the native packages.
+// 3. No built file points at a source map: the package does not publish them.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -101,6 +102,18 @@ try {
   console.log(`\nImported ${webEntry} in Node`);
 } catch (error) {
   failures.push(`${webEntry} cannot be imported: ${error.message}`);
+}
+
+const lib = join(root, 'lib');
+const pointingAtMap = readdirSync(lib, { recursive: true }).filter(
+  (name) =>
+    /\.(js|d\.ts)$/.test(name) &&
+    readFileSync(join(lib, name), 'utf8').includes('//# sourceMappingURL=')
+);
+if (pointingAtMap.length > 0) {
+  failures.push(
+    `${pointingAtMap.length} built files point at a source map that is not published, e.g. ${pointingAtMap[0]}`
+  );
 }
 
 if (failures.length > 0) {
