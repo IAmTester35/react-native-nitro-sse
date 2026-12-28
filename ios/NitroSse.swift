@@ -381,18 +381,17 @@ extension NitroSse {
 // MARK: - Connection & Stop / Reconnect
 
 extension NitroSse {
-    /// Emits a `state` event when the state changes, and repeats `reconnecting` when a later failure has another reason
-    /// (an interceptor failure ends an attempt before it reports `connecting`). `reconnecting` without a reason
-    /// (`restart()`) emits no repeat but forgets the last reason, so the next failure reports its own again.
-    private func updateState(_ newState: SseState, reason: SseEventReason? = nil) {
+    /// Emits a `state` event when the state changes. `reconnecting` is repeated for every scheduled retry, which
+    /// passes its `retryDelay` in seconds (automatic attempts do not report `connecting` in between), and when
+    /// `restart()` replaces one: its reason is then gone.
+    private func updateState(
+        _ newState: SseState,
+        reason: SseEventReason? = nil,
+        retryDelay: TimeInterval? = nil
+    ) {
         dispatcher.assertOnQueue()
-        let hasNewReconnectReason = newState == .reconnecting && reason != nil && reason != self.lastEmittedStateReason
-        guard self.currentState != newState || hasNewReconnectReason else {
-            if newState == .reconnecting && reason == nil {
-                self.lastEmittedStateReason = nil
-            }
-            return
-        }
+        let replacesRetry = newState == .reconnecting && self.lastEmittedStateReason != nil
+        guard self.currentState != newState || retryDelay != nil || replacesRetry else { return }
 
         self.currentState = newState
         self.lastEmittedStateReason = reason
@@ -406,7 +405,9 @@ extension NitroSse {
                 statusCode: nil,
                 retry: nil,
                 state: newState,
-                reason: reason
+                reason: reason,
+                retryDelayMs: retryDelay.map { $0 * 1000.0 },
+                attempt: retryDelay.map { _ in Double(self.reconnectStrategy.currentReconnectAttempts) }
             )
         )
         // State events represent immediate connection lifecycle transitions and must be flushed
@@ -696,7 +697,7 @@ extension NitroSse {
         self.connectionAttemptVersion += 1
         let newVersion = self.connectionAttemptVersion
         self.isReconnecting = true
-        self.updateState(.reconnecting, reason: reason)
+        self.updateState(.reconnecting, reason: reason, retryDelay: delay)
         eventSource?.stop()
         eventSource = nil
         dispatcher.asyncAfter(delay: delay) { [weak self] in
@@ -747,7 +748,9 @@ extension NitroSse: SseConnectionDelegate {
                 statusCode: Double(response.statusCode),
                 retry: nil,
                 state: nil,
-                reason: nil
+                reason: nil,
+                retryDelayMs: nil,
+                attempt: nil
             )
         )
     }
@@ -814,7 +817,9 @@ extension NitroSse: SseConnectionDelegate {
                 statusCode: nil,
                 retry: nil,
                 state: nil,
-                reason: nil
+                reason: nil,
+                retryDelayMs: nil,
+                attempt: nil
             )
         )
     }
@@ -841,7 +846,9 @@ extension NitroSse: SseConnectionDelegate {
                 statusCode: nil,
                 retry: nil,
                 state: nil,
-                reason: nil
+                reason: nil,
+                retryDelayMs: nil,
+                attempt: nil
             )
         )
     }
@@ -956,7 +963,9 @@ extension NitroSse: SseConnectionDelegate {
                 statusCode: statusCode.flatMap { $0 > 0 ? $0 : nil },
                 retry: retry,
                 state: nil,
-                reason: reason
+                reason: reason,
+                retryDelayMs: nil,
+                attempt: nil
             )
         )
     }

@@ -9,6 +9,7 @@ import type {
   SseEvent,
   SseEventReason,
   SseState,
+  SseStateEvent,
   SseStats,
 } from './SseInterface';
 import { SseEventParser, type SseEventParserDelegate } from './SseEventParser';
@@ -149,6 +150,10 @@ class SseReconnectStrategy {
 
   get maxReconnectAttempts(): number {
     return this._maxReconnectAttempts;
+  }
+
+  get currentReconnectAttempts(): number {
+    return this._currentReconnectAttempts;
   }
 
   hasReachedMaxAttempts(): boolean {
@@ -1006,7 +1011,10 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     const newVersion = this._connectionAttemptVersion;
 
     this._isReconnecting = true;
-    this._updateState('reconnecting', reason);
+    this._updateState('reconnecting', reason, {
+      retryDelayMs: delay,
+      attempt: this._reconnectStrategy.currentReconnectAttempts,
+    });
     this._cleanupTransport();
 
     this._reconnectTimer = setTimeout(() => {
@@ -1258,24 +1266,25 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     }
   }
 
-  /** Queues the `state` event; the caller delivers it once its own transition is complete. */
-  private _updateState(newState: SseState, reason?: SseEventReason): void {
-    const hasNewReconnectReason =
-      newState === 'reconnecting' &&
-      reason !== undefined &&
-      reason !== this._lastEmittedStateReason;
-    if (this._state === newState && !hasNewReconnectReason) {
-      if (newState === 'reconnecting' && reason === undefined) {
-        this._lastEmittedStateReason = undefined;
-      }
-      return;
-    }
+  /**
+   * Queues the `state` event; the caller delivers it once its own transition is complete. An unchanged state is
+   * reported again only for a scheduled `retry`, or when `restart()` replaces one (its reason is then gone).
+   */
+  private _updateState(
+    newState: SseState,
+    reason?: SseEventReason,
+    retry?: Pick<SseStateEvent, 'retryDelayMs' | 'attempt'>
+  ): void {
+    const replacesRetry =
+      newState === 'reconnecting' && this._lastEmittedStateReason !== undefined;
+    if (this._state === newState && !retry && !replacesRetry) return;
     this._state = newState;
     this._lastEmittedStateReason = reason;
     this._queueEvent({
       type: 'state',
       state: newState,
       ...(reason !== undefined ? { reason } : {}),
+      ...retry,
     });
     this._flushBatch();
   }

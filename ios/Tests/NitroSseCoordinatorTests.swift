@@ -2262,21 +2262,30 @@ class NitroSseCoordinatorTests: XCTestCase {
         harness.finish()
     }
 
-    func testRepeatedFailuresWithTheSameReasonDoNotRepeatReconnecting() {
+    func testEveryScheduledRetryReportsItsDelayAndNumber() throws {
         let connectionLost = NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost, userInfo: nil)
         let harness = ReasonHarness(config: reasonConfig())
-        try! harness.sse.start()
+        try harness.sse.start()
         harness.dispatcher.pendingDelayedBlocks.removeAll()
         harness.fail(connectionLost)
+        let firstDelay = try harness.sse.getStats().lastReconnectDelayMs
         harness.dispatcher.executeDelayedBlocks() // reconnect
         harness.fail(connectionLost)
+        let secondDelay = try harness.sse.getStats().lastReconnectDelayMs
+        harness.sse.restart()
 
         XCTAssertEqual(harness.trace, [
             "state:connecting",
             "error(network_error)",
             "state:reconnecting(network_error)",
-            "error(network_error)"
+            "error(network_error)",
+            "state:reconnecting(network_error)",
+            "state:reconnecting"
         ])
+        let states = harness.events.filter { $0.type == .state }
+        XCTAssertNotNil(firstDelay)
+        XCTAssertEqual(states.map { $0.retryDelayMs }, [nil, firstDelay, secondDelay, nil])
+        XCTAssertEqual(states.map { $0.attempt }, [nil, 1, 2, nil])
         harness.finish()
     }
 
@@ -2295,8 +2304,10 @@ class NitroSseCoordinatorTests: XCTestCase {
         harness.dispatcher.executeAllPendingBlocks()
         harness.sse.restart()
         harness.dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(harness.trace, ["state:reconnecting"], "restart() clears the reason of the last failure")
         harness.fail(connectionLost)
         XCTAssertEqual(harness.trace, [
+            "state:reconnecting",
             "error(network_error)",
             "state:reconnecting(network_error)"
         ])
@@ -2336,7 +2347,11 @@ class NitroSseCoordinatorTests: XCTestCase {
         harness.clearTrace()
         harness.sse.restart()
         harness.dispatcher.executeAllPendingBlocks()
-        XCTAssertEqual(harness.trace, ["error(interceptor_error)", "state:reconnecting(interceptor_error)"])
+        XCTAssertEqual(harness.trace, [
+            "state:reconnecting",
+            "error(interceptor_error)",
+            "state:reconnecting(interceptor_error)"
+        ])
         harness.finish()
     }
 

@@ -13,7 +13,7 @@ class SseDeliveryGateTest {
     private val cancelled = AtomicBoolean(false)
 
     private fun message(length: Int) =
-        SseEvent(SseEventType.MESSAGE, "x".repeat(length), null, null, null, null, null, null, null)
+        SseEvent(SseEventType.MESSAGE, "x".repeat(length), null, null, null, null, null, null, null, null, null)
 
     /** An event that weighs exactly [mebibytes] MiB, including the fixed per-event overhead. */
     private fun weighing(mebibytes: Int) =
@@ -61,7 +61,7 @@ class SseDeliveryGateTest {
     @Test
     fun lifecycleEventsInABatchDoNotReleaseCapacityTheyNeverTook() {
         val event = weighing(16)
-        val state = SseEvent(SseEventType.STATE, null, null, null, null, null, null, SseState.OPEN, null)
+        val state = SseEvent(SseEventType.STATE, null, null, null, null, null, null, SseState.OPEN, null, null, null)
         gate.received(event)
         gate.batchSent(arrayOf(state))
         gate.batchDelivered()

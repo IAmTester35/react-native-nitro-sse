@@ -4,7 +4,7 @@ import Foundation
 /// Custom implementation guarantees cross-platform parity with Android and enforces maxReconnectAttempts.
 class SseReconnectStrategy {
     private var backoffCounter: Int = 0
-    private var currentReconnectAttempts: Int = 0
+    private(set) var currentReconnectAttempts: Int = 0
 
     private var retryInterval: TimeInterval = 1.0
     private var maxRetryInterval: TimeInterval = 30.0

@@ -286,7 +286,7 @@ class NitroSseLogicTest {
         val dispatcher = TestSseDispatcher()
         val buffer = SseEventBuffer(onFlush = {}, dispatcher = dispatcher)
         buffer.configure(batchingIntervalMs = Double.NaN, maxBufferSize = -10)
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null, null, null)
         buffer.push(mockEvent)
         dispatcher.executePending()
     }
@@ -320,7 +320,7 @@ class NitroSseLogicTest {
 
         buffer.configure(batchingIntervalMs = 10000.0, maxBufferSize = 3)
 
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null, null, null)
 
         // Pushing events under max capacity should hold events without flushing
         buffer.push(mockEvent)
@@ -341,7 +341,7 @@ class NitroSseLogicTest {
         val buffer = SseEventBuffer(onFlush = { events -> flushedBatches.add(events) }, dispatcher = dispatcher)
         buffer.configure(batchingIntervalMs = 1000.0, maxBufferSize = 15000)
 
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null, null, null)
 
         repeat(10_000) { buffer.push(mockEvent) }
         dispatcher.executePending()
@@ -363,7 +363,7 @@ class NitroSseLogicTest {
         
         buffer.configure(batchingIntervalMs = 50.0, maxBufferSize = 10)
         
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null, null, null)
         buffer.push(mockEvent)
         buffer.push(mockEvent)
         
@@ -386,7 +386,7 @@ class NitroSseLogicTest {
 
         buffer.configure(batchingIntervalMs = 10000.0, maxBufferSize = 5)
 
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null, null, null)
 
         buffer.push(mockEvent)
         buffer.push(mockEvent)
@@ -410,7 +410,7 @@ class NitroSseLogicTest {
         }
         val flushed = mutableListOf<Int>()
         val buffer = SseEventBuffer(onFlush = { events -> flushed.add(events.size) }, dispatcher = dispatcher)
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null, null, null)
 
         buffer.configure(batchingIntervalMs = 0.0, maxBufferSize = 1000)
         repeat(100) { buffer.push(mockEvent) }
@@ -439,7 +439,7 @@ class NitroSseLogicTest {
 
         buffer.configure(batchingIntervalMs = 1000.0, maxBufferSize = 2)
 
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null, null, null)
         buffer.push(mockEvent)
         buffer.push(mockEvent) // should flush immediately because maxBufferSize is reached, no dispatcher
         

@@ -2401,18 +2401,56 @@ describe('FetchSseDriver', () => {
       ]);
     });
 
-    test('repeated failures with the same reason do not repeat reconnecting', async () => {
+    test('every scheduled retry reports its delay and number', async () => {
       globalThis.fetch = jest.fn().mockRejectedValue(new Error('reset'));
       await start();
       jest.advanceTimersByTime(1000);
       await flushMicrotasks();
+      driver.restart();
 
-      expect(trace()).toEqual([
-        'state:connecting',
-        'error(network_error)',
-        'state:reconnecting(network_error)',
-        'error(network_error)',
+      expect(dispatchedEvents.filter((e) => e.type === 'state')).toEqual([
+        { type: 'state', state: 'connecting' },
+        {
+          type: 'state',
+          state: 'reconnecting',
+          reason: 'network_error',
+          retryDelayMs: 1000,
+          attempt: 1,
+        },
+        {
+          type: 'state',
+          state: 'reconnecting',
+          reason: 'network_error',
+          retryDelayMs: 2000,
+          attempt: 2,
+        },
+        { type: 'state', state: 'reconnecting' },
       ]);
+    });
+
+    test('a retry after a stable session is number 1 again', async () => {
+      mockResponse(200, SSE_HEADERS, () => createMockStream(['data: a\n\n']));
+      await start();
+      jest.advanceTimersByTime(1000);
+      await flushMicrotasks();
+
+      expect(
+        dispatchedEvents.flatMap((e) =>
+          e.type === 'state' && e.state === 'reconnecting' ? [e.attempt] : []
+        )
+      ).toEqual([1, 1]);
+    });
+
+    test('Retry-After is the reported delay', async () => {
+      mockResponse(503, { 'Retry-After': '5' });
+      await start();
+
+      const [error] = dispatchedEvents.filter((e) => e.type === 'error');
+      expect(error?.retry).toBeGreaterThanOrEqual(5000);
+      expect(dispatchedEvents.at(-1)).toMatchObject({
+        state: 'reconnecting',
+        retryDelayMs: error?.retry,
+      });
     });
 
     test('restart while reconnecting lets the same reason be reported again', async () => {
@@ -2426,8 +2464,10 @@ describe('FetchSseDriver', () => {
 
       dispatchedEvents.length = 0;
       driver.restart();
+      expect(trace()).toEqual(['state:reconnecting']);
       await flushMicrotasks();
       expect(trace()).toEqual([
+        'state:reconnecting',
         'error(network_error)',
         'state:reconnecting(network_error)',
       ]);
@@ -2858,12 +2898,38 @@ describe('FetchSseDriver', () => {
         'state:connecting',
         'error(http_error)',
         'state:reconnecting(http_error)',
+        'state:reconnecting',
         'state:open',
         'open',
       ]);
       expect(driver.getState()).toBe('open');
       expect(signals).toHaveLength(2);
       expect(signals[1]?.aborted).toBe(false);
+    });
+
+    test('a listener that restarts on every reconnecting state does not loop', async () => {
+      const signals = mockReplies({ status: 500 }, OPEN_STREAM);
+      await startWithListener((event) => {
+        if (isState('reconnecting')(event)) driver.restart();
+      });
+      await advance(LATENCY_MS);
+      await advance(LATENCY_MS);
+      await advance(5000);
+
+      expect(trace()).toEqual([
+        'state:connecting',
+        'error(http_error)',
+        'state:reconnecting(http_error)',
+        'state:reconnecting',
+        'state:open',
+        'open',
+      ]);
+      // restart() reports that the reason is gone, so the listener restarts once more, and then never again
+      expect(signals.map((signal) => signal.aborted)).toEqual([
+        true,
+        true,
+        false,
+      ]);
     });
 
     test('E: stop() during a batch delivers the rest of the batch before closed, and nothing after', async () => {

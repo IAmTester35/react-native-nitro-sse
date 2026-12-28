@@ -42,6 +42,8 @@ const WIRE_FIELDS = Object.keys({
   retry: true,
   state: true,
   reason: true,
+  retryDelayMs: true,
+  attempt: true,
 } satisfies Record<Exclude<keyof WireSseEvent, 'type'>, true>) as Exclude<
   keyof WireSseEvent,
   'type'

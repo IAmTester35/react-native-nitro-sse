@@ -344,11 +344,11 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
     }
 
     /**
-     * Emits a `state` event when the state changes, and repeats RECONNECTING when a later failure has another
-     * reason (automatic attempts do not report CONNECTING in between). RECONNECTING without a reason ([restart])
-     * emits no repeat but forgets the last reason, so the next failure reports its own again.
-     * Called from the JS thread and [sseDispatcher], so the state swap and the reason comparison happen under
-     * one lock.
+     * Emits a `state` event when the state changes. RECONNECTING is repeated for every scheduled retry, which
+     * passes its [retryDelayMs] (automatic attempts do not report CONNECTING in between), and when [restart]
+     * replaces one: its reason is then gone.
+     * Called from the JS thread and [sseDispatcher], so the state swap and the comparison happen under one lock.
+     * Only [sseDispatcher] passes a [retryDelayMs]: it owns the attempt counter.
      *
      * [errors] are the `error` events that cause the transition. They are sent after the swap: their listeners
      * run on the JS thread at any moment from then on, and may read the state or call [start].
@@ -356,23 +356,35 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
     private fun updateState(
         newState: SseState,
         reason: SseEventReason? = null,
-        errors: List<SseEvent> = emptyList()
+        errors: List<SseEvent> = emptyList(),
+        retryDelayMs: Long? = null
     ) {
         val shouldEmit = synchronized(this) {
             val oldState = currentState.getAndSet(newState)
-            val hasNewReconnectReason = newState == SseState.RECONNECTING &&
-                reason != null &&
-                reason != lastEmittedStateReason
-            val emit = oldState != newState || hasNewReconnectReason
-            if (emit || (newState == SseState.RECONNECTING && reason == null)) {
-                lastEmittedStateReason = reason
-            }
+            val replacesRetry = newState == SseState.RECONNECTING && lastEmittedStateReason != null
+            val emit = oldState != newState || retryDelayMs != null || replacesRetry
+            if (emit) lastEmittedStateReason = reason
             emit
         }
         if (!::eventBuffer.isInitialized) return
         errors.forEach(eventBuffer::push)
         if (shouldEmit) {
-            eventBuffer.push(SseEvent(SseEventType.STATE, null, null, null, null, null, null, newState, reason))
+            val attempt = retryDelayMs?.let { reconnectStrategy.currentReconnectAttempts.toDouble() }
+            eventBuffer.push(
+                SseEvent(
+                    SseEventType.STATE,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    newState,
+                    reason,
+                    retryDelayMs?.toDouble(),
+                    attempt
+                )
+            )
             // State events represent immediate connection lifecycle transitions and must be flushed
             // to JS immediately to prevent UI and React hook state desynchronization.
             eventBuffer.flush()
@@ -610,6 +622,8 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
                     response.code.toDouble(),
                     null,
                     null,
+                    null,
+                    null,
                     null
                 )
             )
@@ -655,7 +669,7 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             if (requestId != this@NitroSse.requestId) return
             metrics.recordMessage(encodedDataSize, eventTypeSize, System.currentTimeMillis().toDouble())
         }
-        val event = SseEvent(SseEventType.MESSAGE, data, id, type, null, null, null, null, null)
+        val event = SseEvent(SseEventType.MESSAGE, data, id, type, null, null, null, null, null, null, null)
         enqueueStreamItem(requestId, SseStreamItem(event, updatesLastEventId, id))
     }
 
@@ -705,7 +719,8 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             metrics.recordComment(commentBytes, System.currentTimeMillis().toDouble())
         }
         if (heartbeatEventsEnabled) {
-            val event = SseEvent(SseEventType.HEARTBEAT, null, null, null, comment, null, null, null, null)
+            val event =
+                SseEvent(SseEventType.HEARTBEAT, null, null, null, comment, null, null, null, null, null, null)
             enqueueStreamItem(requestId, SseStreamItem(event))
         }
     }
@@ -750,7 +765,7 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         data: String? = null
     ): SseEvent {
         val httpStatus = statusCode?.takeIf { it > 0 }
-        return SseEvent(SseEventType.ERROR, data, null, null, message, httpStatus, retry, null, reason)
+        return SseEvent(SseEventType.ERROR, data, null, null, message, httpStatus, retry, null, reason, null, null)
     }
 
     private fun applyFailureDecision(decision: SseFailureDecision, errorBody: String?, attemptVersion: Int) {
@@ -880,7 +895,7 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         val newAttemptVersion = attemptVersion + 1
         val isClaimed = synchronized(this) {
             val isCurrent = connectionAttemptVersion.compareAndSet(attemptVersion, newAttemptVersion)
-            if (isCurrent) updateState(SseState.RECONNECTING, reason, listOfNotNull(error))
+            if (isCurrent) updateState(SseState.RECONNECTING, reason, listOfNotNull(error), safeReconnectDelay)
             isCurrent
         }
         // Not claimed: the JS thread stopped or restarted the client meanwhile

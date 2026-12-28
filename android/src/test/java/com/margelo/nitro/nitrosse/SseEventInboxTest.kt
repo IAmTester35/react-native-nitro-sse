@@ -12,7 +12,7 @@ class SseEventInboxTest {
     private val dispatcher = TestSseDispatcher()
 
     private fun message(data: String) =
-        SseEvent(SseEventType.MESSAGE, data, null, null, null, null, null, null, null)
+        SseEvent(SseEventType.MESSAGE, data, null, null, null, null, null, null, null, null, null)
 
     @Test
     fun eventsAddedDuringDeliveryGetANewTask() {

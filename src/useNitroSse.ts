@@ -16,6 +16,7 @@ import type {
   SseMessageEvent,
   SseOpenEvent,
   SseState,
+  SseStateEvent,
   SseStats,
 } from './SseInterface';
 import {
@@ -65,7 +66,7 @@ export interface UseNitroSseOptions<
   onHeartbeat?: (event: SseHeartbeatEvent) => void;
   /**
    * Handler for connection state transitions; `reason` is set for `reconnecting` and `failed`.
-   * A `reconnecting` state event is repeated when its reason changes.
+   * `reconnecting` is repeated for every scheduled retry.
    */
   onStateChange?: (state: SseState, reason?: SseEventReason) => void;
 }
@@ -79,6 +80,13 @@ export interface UseNitroSseReturn {
   state: SseState;
   /** Why the stream entered the current `state` (`reconnecting` or `failed`); `undefined` otherwise */
   reason: SseEventReason | undefined;
+  /**
+   * How long the client waits before the retry it scheduled last (in ms); `undefined` when none is scheduled.
+   * Start a countdown when `attempt` changes: two retries in a row can have the same delay.
+   */
+  retryDelayMs: number | undefined;
+  /** The number of the retry it scheduled last, from 1; `undefined` when none is scheduled */
+  attempt: number | undefined;
   /** Start the stream manually */
   start: () => void;
   /** Stop the stream manually */
@@ -151,14 +159,12 @@ export function safeSerializeConfig(obj: unknown): string {
   }
 }
 
-/** Connection state with the reason it was entered. */
-interface ConnectionState {
-  state: SseState;
-  reason: SseEventReason | undefined;
-}
+/** The latest `state` event: the state, why it was entered, and the scheduled retry. */
+type ConnectionState = Omit<SseStateEvent, 'type'>;
 
+/** Only an event with a reason can describe a retry, so this clears both. */
 function clearReason(prev: ConnectionState): ConnectionState {
-  return prev.reason === undefined ? prev : { ...prev, reason: undefined };
+  return prev.reason === undefined ? prev : { state: prev.state };
 }
 
 /**
@@ -174,9 +180,7 @@ function syncConnection(
   setConnection((prev) => (prev.state === 'failed' ? prev : clearReason(prev)));
   action();
   const state = client.getState();
-  setConnection((prev) =>
-    prev.state === state ? prev : { state, reason: undefined }
-  );
+  setConnection((prev) => (prev.state === state ? prev : { state }));
 }
 
 /**
@@ -237,10 +241,8 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
   const clientRef = useRef<SseClient | null>(null);
   const [client, setClient] = useState<SseClient | null>(null);
 
-  const [{ state, reason }, setConnection] = useState<ConnectionState>({
-    state: 'idle',
-    reason: undefined,
-  });
+  const [{ state, reason, retryDelayMs, attempt }, setConnection] =
+    useState<ConnectionState>({ state: 'idle' });
 
   // Validate URL presence for connection guard
   const validUrl =
@@ -451,7 +453,7 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
         }
 
         clientInstance.addEventListener('state', (e) => {
-          setConnection({ state: e.state, reason: e.reason });
+          setConnection(e);
           callbacksRef.current.onStateChange?.(e.state, e.reason);
         });
 
@@ -509,7 +511,7 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
           '[useNitroSse] Missing or empty url in options. Connection will not start until a valid URL is provided.'
         );
       }
-      setConnection({ state: 'idle', reason: undefined });
+      setConnection({ state: 'idle' });
       clientRef.current = null;
       creationFailedRef.current = false;
       setClient(null);
@@ -677,6 +679,8 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
     isReady: Boolean(client ?? clientRef.current),
     state,
     reason,
+    retryDelayMs,
+    attempt,
     start,
     stop,
     restart,

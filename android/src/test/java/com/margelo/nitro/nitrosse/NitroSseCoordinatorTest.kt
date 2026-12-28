@@ -2504,21 +2504,31 @@ class NitroSseCoordinatorTest {
     }
 
     @Test
-    fun `repeated failures with the same reason do not repeat the state event`() {
+    fun `every scheduled retry reports its delay and number`() {
         val harness = ReasonHarness()
         harness.fail(java.io.IOException("reset"))
+        val firstDelay = harness.sse.getStats().lastReconnectDelayMs
         harness.reconnect()
         harness.fail(java.io.IOException("reset"))
+        val secondDelay = harness.sse.getStats().lastReconnectDelayMs
+        harness.sse.restart()
+        drainLoopers()
 
         assertEquals(
             listOf(
                 "state:connecting",
                 "error(network_error)",
                 "state:reconnecting(network_error)",
-                "error(network_error)"
+                "error(network_error)",
+                "state:reconnecting(network_error)",
+                "state:reconnecting"
             ),
             harness.trace
         )
+        val states = harness.events.filter { it.type == SseEventType.STATE }
+        assertNotNull(firstDelay)
+        assertEquals(listOf(null, firstDelay, secondDelay, null), states.map { it.retryDelayMs })
+        assertEquals(listOf(null, 1.0, 2.0, null), states.map { it.attempt })
         harness.finish()
     }
 
@@ -2534,9 +2544,12 @@ class NitroSseCoordinatorTest {
         harness.trace.clear()
         harness.sse.restart()
         drainLoopers()
-        assertEquals("restart() itself must not emit a state event", emptyList<String>(), harness.trace)
+        assertEquals("restart() clears the last reason", listOf("state:reconnecting"), harness.trace)
         harness.fail(java.io.IOException("reset"))
-        assertEquals(listOf("error(network_error)", "state:reconnecting(network_error)"), harness.trace)
+        assertEquals(
+            listOf("state:reconnecting", "error(network_error)", "state:reconnecting(network_error)"),
+            harness.trace
+        )
         harness.finish()
     }
 

@@ -42,6 +42,10 @@ export interface SseEvent {
    * `reconnecting` or `failed`; `undefined` otherwise.
    */
   reason?: SseEventReason;
+  /** Delay before a scheduled retry in milliseconds, on its `reconnecting` state event. */
+  retryDelayMs?: number;
+  /** Number of a scheduled retry, on its `reconnecting` state event. */
+  attempt?: number;
 }
 
 export interface NitroSse

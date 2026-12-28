@@ -14,7 +14,9 @@ final class SseDeliveryGateTests: XCTestCase {
             statusCode: nil,
             retry: nil,
             state: nil,
-            reason: nil
+            reason: nil,
+            retryDelayMs: nil,
+            attempt: nil
         )
     }
 

@@ -5,6 +5,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
+import { FetchSseDriver } from '../FetchSseDriver';
 import { NitroSseClient } from '../NitroSseClient';
 import type { SseDriver } from '../SseDriver';
 import type { SseClientOptions, SseEvent, SseState } from '../SseInterface';
@@ -211,5 +212,60 @@ describe('useNitroSse in React', () => {
     result.setHeaders({ Authorization: 'token' });
 
     expect(drivers).toHaveLength(0);
+  });
+
+  describe('with the Web driver', () => {
+    const originalFetch = globalThis.fetch;
+    const useWebSse = createUseNitroSse(
+      (options) =>
+        new NitroSseClient((...args) => new FetchSseDriver(...args), options)
+    );
+
+    function WebStream({ onError }: { onError?: () => void }) {
+      const sse = useWebSse({ url: TEST_URL, onError: onError ?? (() => {}) });
+      useEffect(() => {
+        result = sse;
+      });
+      return null;
+    }
+
+    beforeEach(() => {
+      globalThis.fetch = jest
+        .fn()
+        .mockRejectedValueOnce(new TypeError('network'))
+        .mockReturnValue(new Promise(() => {}));
+    });
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+    });
+
+    it('clears the reason when onError restarts the stream', async () => {
+      await render(<WebStream onError={() => result.restart()} />);
+
+      expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+      expect(result.state).toBe('reconnecting');
+      expect(result.reason).toBeUndefined();
+    });
+
+    it('exposes the scheduled retry until the stream leaves reconnecting', async () => {
+      await render(<WebStream />);
+      expect(result.attempt).toBe(1);
+      expect(result.retryDelayMs).toBeGreaterThanOrEqual(1000);
+      await act(async () => result.stop());
+
+      expect(result.state).toBe('closed');
+      expect(result.attempt).toBeUndefined();
+      expect(result.retryDelayMs).toBeUndefined();
+    });
+
+    it('clears the reason when the returned client is restarted', async () => {
+      await render(<WebStream />);
+      expect(result.reason).toBe('network_error');
+      await act(async () => result.client?.restart());
+
+      expect(result.state).toBe('reconnecting');
+      expect(result.reason).toBeUndefined();
+    });
   });
 });

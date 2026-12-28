@@ -227,7 +227,7 @@ class NitroSseTests: XCTestCase {
             flushedBatches.append(events)
         }
         
-        let mockEvent = SseEvent(type: .message, data: "test", id: "1", event: "message", message: nil, statusCode: nil, retry: nil, state: nil, reason: nil)
+        let mockEvent = SseEvent(type: .message, data: "test", id: "1", event: "message", message: nil, statusCode: nil, retry: nil, state: nil, reason: nil, retryDelayMs: nil, attempt: nil)
         
         // Buffer holds items below maxBufferSize threshold without flushing.
         buffer.push(mockEvent)
@@ -249,7 +249,7 @@ class NitroSseTests: XCTestCase {
             flushedEvents.append(contentsOf: events)
         }
         
-        let mockEvent = SseEvent(type: .message, data: "test", id: "1", event: "message", message: nil, statusCode: nil, retry: nil, state: nil, reason: nil)
+        let mockEvent = SseEvent(type: .message, data: "test", id: "1", event: "message", message: nil, statusCode: nil, retry: nil, state: nil, reason: nil, retryDelayMs: nil, attempt: nil)
         
         dispatcher.async {
             buffer.push(mockEvent)
@@ -292,7 +292,7 @@ class NitroSseTests: XCTestCase {
             flushedBatches.append(events)
         }
         
-        let mockEvent = SseEvent(type: .message, data: "test", id: "1", event: "message", message: nil, statusCode: nil, retry: nil, state: nil, reason: nil)
+        let mockEvent = SseEvent(type: .message, data: "test", id: "1", event: "message", message: nil, statusCode: nil, retry: nil, state: nil, reason: nil, retryDelayMs: nil, attempt: nil)
         buffer.push(mockEvent)
         buffer.push(mockEvent)
         buffer.push(mockEvent)

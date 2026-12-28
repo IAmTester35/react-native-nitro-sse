@@ -244,6 +244,13 @@ export interface SseStateEvent {
   state: SseState;
   /** Set when `state` is `reconnecting` or `failed`; `undefined` otherwise. */
   reason?: SseEventReason;
+  /**
+   * How long the client waits before this retry (in ms), after jitter, `retry:` and `Retry-After`. Set, like
+   * `attempt`, when a retry was scheduled; `undefined` for a reconnect that starts at once, as after `restart()`.
+   */
+  retryDelayMs?: number;
+  /** The number of this retry, from 1. Counts as for `maxReconnectAttempts`: a stable session starts it again. */
+  attempt?: number;
 }
 
 /**
