@@ -18,6 +18,10 @@
         "types": "./lib/typescript/src/index.web.d.ts",
         "default": "./lib/module/index.web.js"
       },
+      "node": {
+        "types": "./lib/typescript/src/index.web.d.ts",
+        "default": "./lib/module/index.web.js"
+      },
       "default": "./lib/module/index.js"
     },
     "./package.json": "./package.json"

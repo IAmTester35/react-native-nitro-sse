@@ -1,7 +1,8 @@
 // Checks the built output in lib. Run `yarn prepare` first.
 // 1. Every relative specifier in lib/module is fully specified and names an existing file (strict ESM).
 // 2. The Web entry imports in Node and never reaches the native packages.
-// 3. No built file points at a source map: the package does not publish them.
+// 3. The package imports by name in Node, as in server-side rendering: `exports` picks the Web entry there.
+// 4. No built file points at a source map: the package does not publish them.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -102,6 +103,22 @@ try {
   console.log(`\nImported ${webEntry} in Node`);
 } catch (error) {
   failures.push(`${webEntry} cannot be imported: ${error.message}`);
+}
+
+const { name: packageName } = JSON.parse(
+  readFileSync(join(root, 'package.json'), 'utf8')
+);
+for (const specifier of [packageName]) {
+  try {
+    const entry = import.meta.resolve(specifier);
+    if (entry !== pathToFileURL(join(output, webEntry)).href) {
+      failures.push(`Node resolves '${specifier}' to ${entry}, not ${webEntry}`);
+    }
+    await import(specifier);
+    console.log(`Imported '${specifier}' in Node`);
+  } catch (error) {
+    failures.push(`'${specifier}' cannot be imported: ${error.message}`);
+  }
 }
 
 const lib = join(root, 'lib');
