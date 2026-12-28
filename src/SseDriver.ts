@@ -1,5 +1,11 @@
 import type { NitroSse, SseEvent as WireSseEvent } from './NitroSse.nitro';
-import type { SseConfig, SseEvent, SseState, SseStats } from './SseInterface';
+import type {
+  SseClientOptions,
+  SseConfig,
+  SseEvent,
+  SseState,
+  SseStats,
+} from './SseInterface';
 
 /** The longest delay `setTimeout` supports; a longer one fires at once. OkHttp's timeouts have the same limit. */
 export const MAX_TIMER_MS = 2_147_483_647;
@@ -22,12 +28,15 @@ export interface SseDriver {
   dispose(): void;
 }
 
+/** `SseConfig`, which native reads, plus the option only the Web driver reads. */
+export type SseDriverConfig = SseConfig & Pick<SseClientOptions, 'credentials'>;
+
 /**
  * Creates a configured, idle driver that hands its events to `dispatchEvents`.
  * `config` must already be normalized by `validateConfig`.
  */
 export type SseDriverFactory = (
-  config: SseConfig,
+  config: SseDriverConfig,
   dispatchEvents: (events: SseEvent[]) => void,
   onBeforeRequest?: () => Promise<Record<string, string>>
 ) => SseDriver;

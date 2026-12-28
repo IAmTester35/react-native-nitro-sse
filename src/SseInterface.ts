@@ -184,6 +184,12 @@ export interface SseClientOptions extends SseConfig {
     context: SseBeforeRequestContext
   ) => Promise<Record<string, string>>;
   /**
+   * Web only: whether `fetch()` sends cookies. `'include'` also sends them to another origin, which must answer
+   * with `Access-Control-Allow-Credentials: true` and the exact allowed origin. Ignored on iOS and Android.
+   * @default 'same-origin'
+   */
+  credentials?: 'omit' | 'same-origin' | 'include';
+  /**
    * Receives every batch delivered by the driver, before per-event listeners run: all event types
    * except `close`, which only listeners get (in a batch, look for a `state` event with `state: 'closed'`).
    * `heartbeat` events are included only while a `heartbeat` listener is registered.

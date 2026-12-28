@@ -2,7 +2,6 @@ import type {
   SseBeforeRequestContext,
   SseClient,
   SseClientOptions,
-  SseConfig,
   SseEvent,
   SseMessageEvent,
   SseStats,
@@ -11,6 +10,7 @@ import type {
 import {
   MAX_TIMER_MS,
   type SseDriver,
+  type SseDriverConfig,
   type SseDriverFactory,
 } from './SseDriver';
 import {
@@ -238,6 +238,17 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
     );
   }
 
+  if (
+    config.credentials !== undefined &&
+    !['omit', 'same-origin', 'include'].includes(config.credentials)
+  ) {
+    throw new NitroSseValidationError(
+      `[NitroSse] Invalid config: 'credentials' must be 'omit', 'same-origin' or 'include', received '${config.credentials}'.`,
+      'INVALID_CONFIG',
+      { received: config.credentials }
+    );
+  }
+
   if (config.onBatch !== undefined && typeof config.onBatch !== 'function') {
     throw new NitroSseValidationError(
       "[NitroSse] Invalid config: 'onBatch' must be a function.",
@@ -404,7 +415,7 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
  * Strips the JS-only options before the config crosses to a driver. The single place that knows
  * which `SseClientOptions` keys never reach native or `FetchSseDriver`.
  */
-function toDriverConfig(options: SseClientOptions): SseConfig {
+function toDriverConfig(options: SseClientOptions): SseDriverConfig {
   const config: SseClientOptions = { ...options };
   delete config.onBeforeRequest;
   delete config.onBatch;
@@ -422,7 +433,7 @@ export class NitroSseClient implements SseClient {
   private _autoParseJSON: boolean;
   private _messageTap?: (event: SseMessageEvent) => void;
   private _droppedEventWarner = new WarnOncePerName();
-  private _config: SseConfig;
+  private _config: SseDriverConfig;
   /** What `onBeforeRequest` is told; kept up to date by `_trackRequestContext`. */
   private _requestContext: SseBeforeRequestContext = { attempt: 0 };
   private _isDisposed = false;

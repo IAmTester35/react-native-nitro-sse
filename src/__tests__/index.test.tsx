@@ -941,6 +941,16 @@ describe('NitroSseModule Unit Tests', () => {
       });
     });
 
+    it('rejects an unknown credentials mode', () => {
+      const { validateConfig } = require('../NitroSseClient');
+      expect(() =>
+        validateConfig({ url: TEST_URL, credentials: 'always' })
+      ).toThrow("'credentials' must be 'omit', 'same-origin' or 'include'");
+      expect(
+        validateConfig({ url: TEST_URL, credentials: 'include' }).credentials
+      ).toBe('include');
+    });
+
     it('passes the request context on native', async () => {
       const onBeforeRequest = jest.fn().mockResolvedValue({});
       let client: any;

@@ -1,5 +1,6 @@
 import { FetchSseDriver } from '../FetchSseDriver';
 import { NitroSseClient } from '../NitroSseClient';
+import type { SseDriverConfig } from '../SseDriver';
 import type {
   SseBeforeRequestContext,
   SseClient,
@@ -31,7 +32,7 @@ describe('FetchSseDriver', () => {
 
   /** Creates the driver under test. By default its events go to `dispatchedEvents`. */
   function createDriver(
-    config: SseConfig,
+    config: SseDriverConfig,
     onBeforeRequest?: () => Promise<Record<string, string>>,
     dispatch: (events: SseEvent[]) => void = (events) => {
       dispatchedEvents.push(...events);
@@ -2280,7 +2281,7 @@ describe('FetchSseDriver', () => {
 
   describe('event reasons', () => {
     async function start(
-      overrides: Partial<SseConfig> = {},
+      overrides: Partial<SseDriverConfig> = {},
       onBeforeRequest?: () => Promise<Record<string, string>>
     ): Promise<void> {
       createDriver(
@@ -2459,6 +2460,18 @@ describe('FetchSseDriver', () => {
         retryDelayMs: error?.retry,
       });
     });
+
+    test.each([undefined, 'omit', 'same-origin', 'include'] as const)(
+      'credentials: %s is passed to fetch',
+      async (credentials) => {
+        mockResponse(200, SSE_HEADERS, createSilentStream);
+        await start({ credentials });
+        expect(globalThis.fetch).toHaveBeenCalledWith(
+          TEST_URL,
+          expect.objectContaining({ credentials: credentials ?? 'same-origin' })
+        );
+      }
+    );
 
     describe('onBeforeRequest context', () => {
       const contexts: SseBeforeRequestContext[] = [];

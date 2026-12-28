@@ -2,6 +2,7 @@ import {
   findLastEventIdHeader,
   MAX_TIMER_MS,
   type SseDriver,
+  type SseDriverConfig,
 } from './SseDriver';
 import type {
   SseConfig,
@@ -243,7 +244,7 @@ class SseReconnectStrategy {
  * Web SSE Driver executing server-sent events using WHATWG fetch(), ReadableStream, and TextDecoder.
  */
 export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
-  private readonly _config: SseConfig;
+  private readonly _config: SseDriverConfig;
   private readonly _onBeforeRequest?: () => Promise<Record<string, string>>;
   private readonly _dispatchEvents: (events: SseEvent[]) => void;
 
@@ -305,7 +306,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
   private _removeNetworkListeners?: () => void;
 
   constructor(
-    config: SseConfig,
+    config: SseDriverConfig,
     dispatchEvents: (events: SseEvent[]) => void,
     onBeforeRequest?: () => Promise<Record<string, string>>
   ) {
@@ -612,7 +613,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       headers: mergedHeaders,
       signal: abortController.signal,
       mode: 'cors',
-      credentials: 'same-origin',
+      credentials: this._config.credentials ?? 'same-origin',
     };
 
     if (method === 'POST' && config.body) {
