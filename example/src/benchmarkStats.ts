@@ -96,12 +96,17 @@ export class LatencyHistogram {
 /**
  * Combines repeated runs of one scenario. Every metric is the mean across runs, except `latency.minMs`,
  * `latency.maxMs` and `clockErrorMs`, which are the extremes. `stdDev` is the spread between runs and is
- * absent for a single run, where no such spread exists.
+ * absent for a single run, where no such spread exists. Failed runs are only counted, in `failedRuns`.
  */
-export function aggregateRuns(runs: BenchmarkResult[]): BenchmarkResult {
+export function aggregateRuns(allRuns: BenchmarkResult[]): BenchmarkResult {
+  const succeeded = allRuns.filter((r) => r.failure === undefined);
+  const failedRuns = allRuns.length - succeeded.length;
+  // With no success there is nothing to average: the first run carries its `failure`
+  const runs = succeeded.length > 0 ? succeeded : allRuns.slice(0, 1);
   const first = runs[0];
   if (!first) throw new Error('aggregateRuns: no runs to aggregate');
-  if (runs.length === 1) return first;
+  if (allRuns.length === 1) return { ...first, failedRuns };
+  if (runs.length === 1) return { ...first, failedRuns, runs: allRuns };
 
   type Pick = (r: BenchmarkResult) => number;
   const avg = (pick: Pick, digits = 0) => round(mean(runs.map(pick)), digits);
@@ -166,8 +171,8 @@ export function aggregateRuns(runs: BenchmarkResult[]): BenchmarkResult {
       bytesPerEvent: avg((r) => r.hermesMetrics.bytesPerEvent),
       finalHeapSizeKB: avg((r) => r.hermesMetrics.finalHeapSizeKB),
     },
-    failedRuns: runs.filter((r) => r.failure !== undefined).length,
+    failedRuns,
     stdDev,
-    runs,
+    runs: allRuns,
   };
 }

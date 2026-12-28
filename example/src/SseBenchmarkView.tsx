@@ -135,6 +135,14 @@ export const SseBenchmarkView: React.FC = () => {
               </View>
             </View>
 
+            {r.failedRuns ? (
+              <Text style={styles.failureText}>
+                {r.failure
+                  ? `Failed: ${r.failure}`
+                  : `${r.failedRuns} failed run(s), left out of the results`}
+              </Text>
+            ) : null}
+
             <View style={styles.grid}>
               <View style={styles.metricItem}>
                 <Text style={styles.metricLabel}>Throughput</Text>
@@ -318,6 +326,11 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: '#F3F4F6',
     paddingBottom: 8,
+  },
+  failureText: {
+    fontSize: 12,
+    color: '#b91c1c',
+    marginBottom: 8,
   },
   cardTitle: {
     fontSize: 13,

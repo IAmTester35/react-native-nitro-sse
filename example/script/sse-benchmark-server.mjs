@@ -162,6 +162,7 @@ const server = http.createServer((req, res) => {
                 : '-';
               return {
                 'Scenario': r.name,
+                'Failed runs': r.failedRuns ?? 0,
                 'Target (ev/s)': fmt(r.targetRate),
                 'Actual (ev/s)': tpStr,
                 'Data (KB/s)': fmt(r.dataRateKBps ?? 0),
