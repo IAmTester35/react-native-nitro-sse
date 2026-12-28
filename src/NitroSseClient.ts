@@ -1,4 +1,5 @@
 import type {
+  SseBeforeRequestContext,
   SseClient,
   SseClientOptions,
   SseConfig,
@@ -422,6 +423,8 @@ export class NitroSseClient implements SseClient {
   private _messageTap?: (event: SseMessageEvent) => void;
   private _droppedEventWarner = new WarnOncePerName();
   private _config: SseConfig;
+  /** What `onBeforeRequest` is told; kept up to date by `_trackRequestContext`. */
+  private _requestContext: SseBeforeRequestContext = { attempt: 0 };
   private _isDisposed = false;
   private _heartbeatEventsEnabled = false;
   private _unhandledErrorReporter = new UnhandledSseErrorReporter();
@@ -443,7 +446,7 @@ export class NitroSseClient implements SseClient {
     const safeOnBeforeRequest = rawOnBeforeRequest
       ? async () => {
           try {
-            const h = await rawOnBeforeRequest();
+            const h = await rawOnBeforeRequest({ ...this._requestContext });
             if (h && typeof h === 'object' && !Array.isArray(h)) {
               if (this._warnedInsecureInterceptorUrl !== validatedConfig.url) {
                 const warned = warnInsecureCredentials(
@@ -634,8 +637,25 @@ export class NitroSseClient implements SseClient {
     this._emit(name, event);
   }
 
+  /**
+   * Derives the context from the events, once for every platform: a driver delivers the events of a failure
+   * before it asks for the headers of the next attempt.
+   */
+  private _trackRequestContext(events: SseEvent[]): void {
+    for (const event of events) {
+      if (event?.type === 'open') {
+        delete this._requestContext.lastStatusCode;
+      } else if (event?.type === 'error' && event.statusCode !== undefined) {
+        this._requestContext.lastStatusCode = event.statusCode;
+      } else if (event?.type === 'state') {
+        this._requestContext.attempt = event.attempt ?? 0;
+      }
+    }
+  }
+
   private _dispatchEvents(events: SseEvent[]): void {
     if (this._isDisposed || !Array.isArray(events)) return;
+    this._trackRequestContext(events);
     if (this._autoParseJSON) {
       this._parseMessageData(events);
     }
@@ -675,6 +695,7 @@ export class NitroSseClient implements SseClient {
 
   start(): void {
     this._checkDisposed();
+    this._requestContext.attempt = 0;
     this._driver.start();
   }
 
@@ -685,6 +706,7 @@ export class NitroSseClient implements SseClient {
 
   restart(): void {
     this._checkDisposed();
+    this._requestContext.attempt = 0;
     this._driver.restart();
   }
 

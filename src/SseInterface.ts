@@ -155,6 +155,20 @@ export interface SseConfig {
   minStableConnectionMs?: number;
 }
 
+/** Why `onBeforeRequest` is called. */
+export interface SseBeforeRequestContext {
+  /**
+   * 0 for a request made at once by `start()`, `restart()` or a network change; for a scheduled retry, its
+   * number, as in `SseStateEvent.attempt`.
+   */
+  attempt: number;
+  /**
+   * HTTP status of the last rejected request since the stream was last open, if any. It stays set while
+   * `onBeforeRequest` itself fails, so a token refresh that failed is tried again.
+   */
+  lastStatusCode?: number;
+}
+
 /**
  * Options for `createNitroSse(options)`: the connection config plus JS-only callbacks.
  * Changing the URL or any option means `dispose()` and creating a new client.
@@ -162,10 +176,13 @@ export interface SseConfig {
 export interface SseClientOptions extends SseConfig {
   /**
    * Async interceptor called before every connection attempt (including auto-reconnects).
-   * Use this to refresh tokens or calculate dynamic headers.
+   * Use this to refresh tokens or calculate dynamic headers. `context.lastStatusCode === 401` means the
+   * server refused the last credentials, so a token cached by the app must be replaced.
    * Note: This is protected by a native timeout to prevent the app from hanging.
    */
-  onBeforeRequest?: () => Promise<Record<string, string>>;
+  onBeforeRequest?: (
+    context: SseBeforeRequestContext
+  ) => Promise<Record<string, string>>;
   /**
    * Receives every batch delivered by the driver, before per-event listeners run: all event types
    * except `close`, which only listeners get (in a batch, look for a `state` event with `state: 'closed'`).

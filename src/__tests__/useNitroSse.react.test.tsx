@@ -259,6 +259,17 @@ describe('useNitroSse in React', () => {
       expect(result.retryDelayMs).toBeUndefined();
     });
 
+    it('passes the request context to onBeforeRequest', async () => {
+      const onBeforeRequest = jest.fn().mockResolvedValue({});
+      function InterceptedStream() {
+        useWebSse({ url: TEST_URL, onBeforeRequest });
+        return null;
+      }
+      await render(<InterceptedStream />);
+
+      expect(onBeforeRequest).toHaveBeenCalledWith({ attempt: 0 });
+    });
+
     it('clears the reason when the returned client is restarted', async () => {
       await render(<WebStream />);
       expect(result.reason).toBe('network_error');

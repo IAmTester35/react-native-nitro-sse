@@ -909,6 +909,39 @@ describe('NitroSseModule Unit Tests', () => {
       jest.useRealTimers();
     });
 
+    it('passes the request context on native', async () => {
+      const onBeforeRequest = jest.fn().mockResolvedValue({});
+      let client: any;
+      jest.isolateModules(() => {
+        client = require('../index').createNitroSse({
+          url: TEST_URL,
+          onBeforeRequest,
+        });
+      });
+      client.addEventListener('error', jest.fn());
+      const [, onEvent, intercept] = mockNative.setup.mock.calls.at(-1);
+      await intercept();
+      onEvent([
+        { type: 'error', statusCode: 401, message: '', reason: 'auth_error' },
+        {
+          type: 'state',
+          state: 'reconnecting',
+          reason: 'auth_error',
+          retryDelayMs: 1000,
+          attempt: 1,
+        },
+      ]);
+      await intercept();
+      client.restart();
+      await intercept();
+
+      expect(onBeforeRequest.mock.calls).toEqual([
+        [{ attempt: 0 }],
+        [{ attempt: 1, lastStatusCode: 401 }],
+        [{ attempt: 0, lastStatusCode: 401 }],
+      ]);
+    });
+
     it('should support removeEventListener and removeAllEventListeners', () => {
       jest.isolateModules(() => {
         const { createNitroSse } = require('../index');

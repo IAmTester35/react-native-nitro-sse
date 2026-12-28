@@ -1,6 +1,13 @@
 import { FetchSseDriver } from '../FetchSseDriver';
 import { NitroSseClient } from '../NitroSseClient';
-import type { SseClient, SseConfig, SseEvent, SseState } from '../SseInterface';
+import type {
+  SseBeforeRequestContext,
+  SseClient,
+  SseClientOptions,
+  SseConfig,
+  SseEvent,
+  SseState,
+} from '../SseInterface';
 
 describe('FetchSseDriver', () => {
   const TEST_URL = 'http://localhost:33333/events';
@@ -2450,6 +2457,85 @@ describe('FetchSseDriver', () => {
       expect(dispatchedEvents.at(-1)).toMatchObject({
         state: 'reconnecting',
         retryDelayMs: error?.retry,
+      });
+    });
+
+    describe('onBeforeRequest context', () => {
+      const contexts: SseBeforeRequestContext[] = [];
+      let client: SseClient;
+
+      function startClient(
+        onBeforeRequest: SseClientOptions['onBeforeRequest'] = async () => ({})
+      ): Promise<void> {
+        contexts.length = 0;
+        client = new NitroSseClient(
+          (...args) => (driver = new FetchSseDriver(...args)),
+          {
+            url: TEST_URL,
+            retryIntervalMs: 1000,
+            jitterFactor: 0,
+            onBeforeRequest: (context) => {
+              contexts.push(context);
+              return onBeforeRequest(context);
+            },
+          }
+        );
+        client.addEventListener('error', () => {});
+        client.start();
+        return flushMicrotasks();
+      }
+
+      async function advance(ms: number): Promise<void> {
+        jest.advanceTimersByTime(ms);
+        await flushMicrotasks();
+      }
+
+      test('tells a retry after 401 from the first request', async () => {
+        mockResponse(401);
+        await startClient();
+        await advance(1000);
+
+        expect(contexts).toEqual([
+          { attempt: 0 },
+          { attempt: 1, lastStatusCode: 401 },
+        ]);
+      });
+
+      test('keeps the status while the refresh itself fails', async () => {
+        jest.spyOn(console, 'error').mockImplementation(() => {});
+        mockResponse(401);
+        await startClient(async ({ attempt }) => {
+          if (attempt === 1) throw new Error('refresh failed');
+          return {};
+        });
+        await advance(1000);
+        await advance(2000);
+
+        expect(contexts.at(-1)).toEqual({ attempt: 2, lastStatusCode: 401 });
+        jest.restoreAllMocks();
+      });
+
+      test('forgets the status once the stream opens', async () => {
+        mockResponse(401);
+        await startClient();
+        mockResponse(200, SSE_HEADERS, () => createMockStream(['data: a\n\n']));
+        await advance(1000);
+        await advance(1000);
+
+        expect(contexts.at(-1)).toEqual({ attempt: 1 });
+      });
+
+      test('starts from 0 when an error listener restarts', async () => {
+        mockResponse(401);
+        await startClient();
+        client.addEventListener('error', () => {
+          if (contexts.length === 2) client.restart();
+        });
+        await advance(1000);
+
+        expect(contexts.slice(2)).toEqual([
+          { attempt: 0, lastStatusCode: 401 },
+        ]);
       });
     });
 

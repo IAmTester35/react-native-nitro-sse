@@ -410,8 +410,8 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
             ? { headers: headersRef.current }
             : {}),
           onBeforeRequest: callbacksRef.current.onBeforeRequest
-            ? async () => {
-                return callbacksRef.current.onBeforeRequest!();
+            ? async (context) => {
+                return callbacksRef.current.onBeforeRequest!(context);
               }
             : undefined,
           onBatch: callbacksRef.current.onBatch
