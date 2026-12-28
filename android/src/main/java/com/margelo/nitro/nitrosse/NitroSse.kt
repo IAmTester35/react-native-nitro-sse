@@ -293,10 +293,12 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
      * Always invoked on [sseDispatcher].
      */
     private fun hibernate() {
-        updateState(SseState.PAUSED)
-        isRunning.set(false)
-        connectionAttemptVersion.incrementAndGet()
-        performInternalCleanup()
+        synchronized(this) {
+            isRunning.set(false)
+            connectionAttemptVersion.incrementAndGet()
+            performInternalCleanup()
+            updateState(SseState.PAUSED)
+        }
     }
 
     override fun setLastProcessedId(id: String) {
@@ -347,8 +349,15 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
      * emits no repeat but forgets the last reason, so the next failure reports its own again.
      * Called from the JS thread and [sseDispatcher], so the state swap and the reason comparison happen under
      * one lock.
+     *
+     * [errors] are the `error` events that cause the transition. They are sent after the swap: their listeners
+     * run on the JS thread at any moment from then on, and may read the state or call [start].
      */
-    private fun updateState(newState: SseState, reason: SseEventReason? = null) {
+    private fun updateState(
+        newState: SseState,
+        reason: SseEventReason? = null,
+        errors: List<SseEvent> = emptyList()
+    ) {
         val shouldEmit = synchronized(this) {
             val oldState = currentState.getAndSet(newState)
             val hasNewReconnectReason = newState == SseState.RECONNECTING &&
@@ -360,7 +369,9 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             }
             emit
         }
-        if (shouldEmit && ::eventBuffer.isInitialized) {
+        if (!::eventBuffer.isInitialized) return
+        errors.forEach(eventBuffer::push)
+        if (shouldEmit) {
             eventBuffer.push(SseEvent(SseEventType.STATE, null, null, null, null, null, null, newState, reason))
             // State events represent immediate connection lifecycle transitions and must be flushed
             // to JS immediately to prevent UI and React hook state desynchronization.
@@ -373,37 +384,29 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             "NitroSse not configured. Call setup() first."
         }
 
-        if (!isRunning.compareAndSet(false, true)) {
-            // If client is waiting in backoff reconnect loop, start() acts as an immediate "Retry Now",
-            // cancelling pending backoff delay, resetting backoff counter, and attempting connection immediately.
-            if (currentState.get() == SseState.RECONNECTING) {
-                beginConnectionCycle()
-            }
-            return
+        val version: Int
+        val retiredRequestId: String?
+        synchronized(this) {
+            // While waiting in the backoff reconnect loop, start() acts as an immediate "Retry Now": it cancels the
+            // pending delay, resets the backoff counter, and attempts a connection immediately.
+            if (!isRunning.compareAndSet(false, true) && currentState.get() != SseState.RECONNECTING) return
+            isDispatcherDestroyed = false
+            consecutiveAuthErrors.set(0)
+            version = connectionAttemptVersion.incrementAndGet()
+            retiredRequestId = detachActiveRequest()
+            updateState(SseState.CONNECTING)
         }
-
-        isDispatcherDestroyed = false
-        beginConnectionCycle()
-    }
-
-    /**
-     * Begins a fresh connection cycle from the caller thread: claims a new attempt version
-     * (invalidating pending backoff timers), transitions to CONNECTING, and connects on [sseDispatcher].
-     */
-    private fun beginConnectionCycle() {
-        consecutiveAuthErrors.set(0)
-        val version = connectionAttemptVersion.incrementAndGet()
-        clearActiveRequestAndReportEnd()
-        updateState(SseState.CONNECTING)
+        reportRequestEnd(retiredRequestId)
         sseDispatcher?.post { connectWithFreshBackoff(version) }
     }
 
     /**
      * Resets backoff counters and performs a connection attempt for [version]. Must run on [sseDispatcher].
+     * A newer cycle may already be connected when a queued call runs, so a stale one must not touch anything.
      */
     private fun connectWithFreshBackoff(version: Int) {
+        if (!isRunning.get() || version != connectionAttemptVersion.get()) return
         reconnectStrategy.reset()
-        requestId = null
         performConnection(version)
     }
 
@@ -512,20 +515,18 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             val retries = consecutiveAuthErrors.incrementAndGet()
             if (retries > maxRetries) {
                 recordClientError(SseEventReason.AUTH_LIMIT)
-                failAndStop(
+                val error = errorEvent(
                     "Auth retry limit reached ($maxRetries). Stopping.",
+                    null,
                     SseEventReason.AUTH_LIMIT
                 )
+                failAndStop(version, SseEventReason.AUTH_LIMIT, listOf(error))
                 return@post
             }
 
             recordClientError(SseEventReason.INTERCEPTOR_ERROR)
-            pushErrorEvent(
-                "Interceptor Error: ${t?.message}",
-                statusCode = null,
-                SseEventReason.INTERCEPTOR_ERROR
-            )
-            scheduleReconnect(true, SseEventReason.INTERCEPTOR_ERROR, version)
+            val error = errorEvent("Interceptor Error: ${t?.message}", null, SseEventReason.INTERCEPTOR_ERROR)
+            scheduleReconnect(true, SseEventReason.INTERCEPTOR_ERROR, version, error)
         }
     }
 
@@ -581,8 +582,9 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             // without catching/suppressing fatal JVM errors (e.g. OutOfMemoryError, VirtualMachineError).
             recordClientError(SseEventReason.INVALID_CONFIG)
             failAndStop(
-                "Invalid connection request: ${e.message}",
-                SseEventReason.INVALID_CONFIG
+                version,
+                SseEventReason.INVALID_CONFIG,
+                listOf(errorEvent("Invalid connection request: ${e.message}", null, SseEventReason.INVALID_CONFIG))
             )
         }
     }
@@ -740,53 +742,46 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
     }
 
     /** `statusCode` reaches JS only when it is a real HTTP status: a non-positive value becomes `null`. */
-    private fun pushErrorEvent(
+    private fun errorEvent(
         message: String,
         statusCode: Double?,
         reason: SseEventReason,
         retry: Double? = null,
         data: String? = null
-    ) {
+    ): SseEvent {
         val httpStatus = statusCode?.takeIf { it > 0 }
-        eventBuffer.push(SseEvent(SseEventType.ERROR, data, null, null, message, httpStatus, retry, null, reason))
+        return SseEvent(SseEventType.ERROR, data, null, null, message, httpStatus, retry, null, reason)
     }
 
-    private fun applyFailureDecision(decision: SseFailureDecision, errorBody: String?) {
+    private fun applyFailureDecision(decision: SseFailureDecision, errorBody: String?, attemptVersion: Int) {
         val reason = decision.reason
-        when (decision) {
-            is SseFailureDecision.FailAndStop ->
-                failAndStop(decision.message, reason, decision.statusCode, errorBody)
-            is SseFailureDecision.AuthLimitReached -> {
-                consecutiveAuthErrors.incrementAndGet()
-                failAndStop(decision.message, reason, decision.statusCode, errorBody)
-            }
-            is SseFailureDecision.AuthRetry -> {
-                consecutiveAuthErrors.incrementAndGet()
-                pushErrorEvent(decision.message, decision.statusCode, reason, data = errorBody)
-                scheduleReconnect(true, reason, connectionAttemptVersion.get())
-            }
-            is SseFailureDecision.RetryAfter -> {
-                pushErrorEvent(
-                    decision.message,
-                    decision.statusCode,
-                    reason,
-                    decision.delayMs.toDouble(),
-                    data = errorBody
-                )
-                scheduleReconnect(true, reason, connectionAttemptVersion.get(), decision.delayMs)
-            }
-            is SseFailureDecision.TransientRetry -> {
-                pushErrorEvent(decision.message, decision.statusCode, reason, data = errorBody)
-                scheduleReconnect(true, reason, connectionAttemptVersion.get())
-            }
+        val retryDelay = (decision as? SseFailureDecision.RetryAfter)?.delayMs
+        val error = errorEvent(decision.message, decision.statusCode, reason, retryDelay?.toDouble(), errorBody)
+        if (decision is SseFailureDecision.AuthRetry || decision is SseFailureDecision.AuthLimitReached) {
+            consecutiveAuthErrors.incrementAndGet()
         }
+        when (decision) {
+            is SseFailureDecision.FailAndStop,
+            is SseFailureDecision.AuthLimitReached -> failAndStop(attemptVersion, reason, listOf(error))
+            is SseFailureDecision.AuthRetry,
+            is SseFailureDecision.RetryAfter,
+            is SseFailureDecision.TransientRetry -> scheduleReconnect(true, reason, attemptVersion, error, retryDelay)
+        }
+    }
+
+    /**
+     * The version of the attempt that owns [requestId], or null if it is no longer the active request. Calls from
+     * the JS thread change the version and detach the request under the same lock, so the two always match.
+     */
+    private fun attemptVersionOf(requestId: String): Int? = synchronized(this) {
+        if (requestId == this.requestId && isRunning.get()) connectionAttemptVersion.get() else null
     }
 
     override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
         sseDispatcher?.post {
             // Android uses a unique UUID `requestId` per attempt alongside `connectionAttemptVersion`.
             // Delayed callbacks from a previous socket are rejected by `requestId != this@NitroSse.requestId`.
-            if (requestId != this@NitroSse.requestId || !isRunning.get()) return@post
+            val attemptVersion = attemptVersionOf(requestId) ?: return@post
 
             val context = SseFailureClassifier.buildContext(t, response, errorBody)
             metrics.recordFailure(
@@ -813,16 +808,16 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
                 hasOpened = reconnectStrategy.hasOpenSession
             )
             val normalizedErrorBody = errorBody?.takeIf { it.isNotEmpty() }
-            applyFailureDecision(SseFailureClassifier.classify(context, policy), normalizedErrorBody)
+            applyFailureDecision(SseFailureClassifier.classify(context, policy), normalizedErrorBody, attemptVersion)
         }
     }
 
     override fun connectionDidClose(requestId: String) {
         sseDispatcher?.post {
-            if (requestId != this@NitroSse.requestId || !isRunning.get()) return@post
+            val attemptVersion = attemptVersionOf(requestId) ?: return@post
             metrics.clearConnectedAt()
             clearActiveRequestAndReportEnd()
-            scheduleReconnect(false, SseEventReason.SERVER_CLOSED, connectionAttemptVersion.get())
+            scheduleReconnect(false, SseEventReason.SERVER_CLOSED, attemptVersion)
         }
     }
 
@@ -834,15 +829,19 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         metrics.recordError(reason.name.lowercase(Locale.ROOT), System.currentTimeMillis().toDouble())
     }
 
-    private fun failAndStop(
-        message: String,
-        reason: SseEventReason,
-        statusCode: Double? = null,
-        data: String? = null
-    ) {
-        pushErrorEvent(message, statusCode, reason, data = data)
-        updateState(SseState.FAILED, reason)
-        stopInternal()
+    /**
+     * Ends the cycle of [attemptVersion] with [errors], unless the JS thread has already superseded it. The client is
+     * stopped before the events are sent, so [start] and [restart] called from their listeners begin a new cycle.
+     */
+    private fun failAndStop(attemptVersion: Int, reason: SseEventReason, errors: List<SseEvent>) {
+        synchronized(this) {
+            if (!isRunning.get() || attemptVersion != connectionAttemptVersion.get()) return
+            isRunning.set(false)
+            connectionAttemptVersion.incrementAndGet()
+            metrics.clearConnectedAt()
+            performInternalCleanup()
+            updateState(SseState.FAILED, reason, errors)
+        }
     }
 
     /**
@@ -855,6 +854,7 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         isError: Boolean,
         reason: SseEventReason,
         attemptVersion: Int,
+        error: SseEvent? = null,
         fixedDelay: Long? = null
     ) {
         if (!isRunning.get() || attemptVersion != connectionAttemptVersion.get()) return
@@ -864,7 +864,9 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         if (reconnectStrategy.hasReachedMaxAttempts()) {
             val maxAttempts = reconnectStrategy.currentReconnectAttempts
             recordClientError(SseEventReason.MAX_RECONNECT_ATTEMPTS)
-            failAndStop("Max reconnection attempts reached ($maxAttempts).", SseEventReason.MAX_RECONNECT_ATTEMPTS)
+            val limitReason = SseEventReason.MAX_RECONNECT_ATTEMPTS
+            val limitError = errorEvent("Max reconnection attempts reached ($maxAttempts).", null, limitReason)
+            failAndStop(attemptVersion, limitReason, listOfNotNull(error, limitError))
             return
         }
         val safeReconnectDelay = if (fixedDelay != null) {
@@ -875,21 +877,19 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         }
         metrics.recordReconnectDelay(safeReconnectDelay.toDouble())
         // Increment attempt version before scheduling to invalidate pending tasks from previous cycles
-        val newAttemptVersion = connectionAttemptVersion.incrementAndGet()
-        updateState(SseState.RECONNECTING, reason)
-        sseDispatcher?.postDelayed({
+        val newAttemptVersion = attemptVersion + 1
+        val isClaimed = synchronized(this) {
+            val isCurrent = connectionAttemptVersion.compareAndSet(attemptVersion, newAttemptVersion)
+            if (isCurrent) updateState(SseState.RECONNECTING, reason, listOfNotNull(error))
+            isCurrent
+        }
+        // Not claimed: the JS thread stopped or restarted the client meanwhile
+        if (isClaimed) sseDispatcher?.postDelayed({
             // Double check version and running state at trigger time to discard stale delayed callbacks
             if (isRunning.get() && newAttemptVersion == connectionAttemptVersion.get()) {
                 performConnection(newAttemptVersion)
             }
         }, safeReconnectDelay)
-    }
-
-    private fun stopInternal() {
-        metrics.clearConnectedAt()
-        isRunning.set(false)
-        connectionAttemptVersion.incrementAndGet()
-        performInternalCleanup()
     }
 
     override fun flush() {
@@ -899,23 +899,26 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
     }
 
     override fun restart() {
-        synchronized(this) {
-            config ?: return
-            metrics.clearConnectedAt()
-        }
         // Claim running state and a new attempt version synchronously on the caller thread (mirrors start()/stop()).
         // A subsequent stop()/dispose() bumps the version and thereby invalidates this queued restart, instead of
         // the restart task resurrecting a stream the caller has already stopped.
-        isRunning.set(true)
-        // An explicit restart grants a fresh auth retry budget, matching start() (beginConnectionCycle) and Web.
-        consecutiveAuthErrors.set(0)
-        val version = connectionAttemptVersion.incrementAndGet()
-        // Detach the current socket immediately so its late callbacks are rejected as stale (requestId cleared).
-        clearActiveRequestAndReportEnd()
-        // Deliver events buffered from the retired connection before announcing RECONNECTING so JS observes
-        // them in chronological order (not batched together with / after the new state transition).
-        eventBuffer.flush()
-        updateState(SseState.RECONNECTING)
+        val version: Int
+        val retiredRequestId: String?
+        synchronized(this) {
+            config ?: return
+            metrics.clearConnectedAt()
+            isRunning.set(true)
+            // An explicit restart grants a fresh auth retry budget, matching start() and Web.
+            consecutiveAuthErrors.set(0)
+            version = connectionAttemptVersion.incrementAndGet()
+            // Detach the current socket immediately so its late callbacks are rejected as stale (requestId cleared).
+            retiredRequestId = detachActiveRequest()
+            // Deliver events buffered from the retired connection before announcing RECONNECTING so JS observes
+            // them in chronological order (not batched together with / after the new state transition).
+            eventBuffer.flush()
+            updateState(SseState.RECONNECTING)
+        }
+        reportRequestEnd(retiredRequestId)
         val task = {
             // An explicit restart supersedes any pending hibernation resume intent (mirrors stop()).
             wasRunningBeforeNetworkLoss = false
@@ -942,16 +945,18 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
     }
 
     override fun stop() {
+        val stopVersion: Int
+        val retiredRequestId: String?
         synchronized(this) {
-            if (isRunning.get()) {
+            if (isRunning.getAndSet(false)) {
                 metrics.recordUserStop()
             } else {
                 metrics.clearConnectedAt()
             }
+            stopVersion = connectionAttemptVersion.incrementAndGet()
+            retiredRequestId = detachActiveRequest()
         }
-        isRunning.set(false)
-        val stopVersion = connectionAttemptVersion.incrementAndGet()
-        clearActiveRequestAndReportEnd()
+        reportRequestEnd(retiredRequestId)
 
         val task = {
             if (connectionAttemptVersion.get() == stopVersion) {
@@ -972,19 +977,22 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         }
     }
 
-    private fun clearActiveRequestAndReportEnd() {
-        val currentRequestId = synchronized(this) {
-            val id = requestId
-            metrics.accumulateGzipRawBytesOffset(id)
-            eventSource?.cancel()
-            eventSource = null
-            requestId = null
-            id
-        }
-        currentRequestId?.let {
-            NetworkInspector.reportResponseEnd(it, metrics.getTotalBytesReceived())
-            SseNetworkMetricsTracker.clear(it)
-        }
+    private fun clearActiveRequestAndReportEnd() = reportRequestEnd(detachActiveRequest())
+
+    /** Cancels the active request, whose late callbacks are stale from now on, and returns its id. */
+    private fun detachActiveRequest(): String? = synchronized(this) {
+        val id = requestId
+        metrics.accumulateGzipRawBytesOffset(id)
+        eventSource?.cancel()
+        eventSource = null
+        requestId = null
+        id
+    }
+
+    private fun reportRequestEnd(requestId: String?) {
+        requestId ?: return
+        NetworkInspector.reportResponseEnd(requestId, metrics.getTotalBytesReceived())
+        SseNetworkMetricsTracker.clear(requestId)
     }
 
     private fun cancelNetworkRestartDebounce() {

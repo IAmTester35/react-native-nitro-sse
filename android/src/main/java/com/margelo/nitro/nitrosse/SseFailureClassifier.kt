@@ -90,24 +90,36 @@ private fun formatTransientErrorMessage(
 internal sealed class SseFailureDecision {
     /** Reason carried by the `error` event and the `state` event that follows it. */
     abstract val reason: SseEventReason
+    abstract val message: String
+    abstract val statusCode: Double?
 
     data class FailAndStop(
-        val message: String,
-        val statusCode: Double?,
+        override val message: String,
+        override val statusCode: Double?,
         override val reason: SseEventReason
     ) : SseFailureDecision()
-    data class AuthLimitReached(val message: String, val statusCode: Double) : SseFailureDecision() {
+    data class AuthLimitReached(
+        override val message: String,
+        override val statusCode: Double
+    ) : SseFailureDecision() {
         override val reason get() = SseEventReason.AUTH_LIMIT
     }
-    data class AuthRetry(val message: String, val statusCode: Double) : SseFailureDecision() {
+    data class AuthRetry(
+        override val message: String,
+        override val statusCode: Double
+    ) : SseFailureDecision() {
         override val reason get() = SseEventReason.AUTH_ERROR
     }
-    data class RetryAfter(val message: String, val statusCode: Double, val delayMs: Long) : SseFailureDecision() {
+    data class RetryAfter(
+        override val message: String,
+        override val statusCode: Double,
+        val delayMs: Long
+    ) : SseFailureDecision() {
         override val reason get() = SseEventReason.HTTP_ERROR
     }
     data class TransientRetry(
-        val message: String,
-        val statusCode: Double?,
+        override val message: String,
+        override val statusCode: Double?,
         override val reason: SseEventReason
     ) : SseFailureDecision()
 }

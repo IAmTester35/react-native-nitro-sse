@@ -278,7 +278,9 @@ class NitroSseCoordinatorTest {
     }
 
     private fun currentRequestId(sse: NitroSse): String =
-        NitroSse::class.java.getDeclaredField("requestId").apply { isAccessible = true }.get(sse) as String
+        checkNotNull(NitroSse::class.java.getDeclaredField("requestId").apply { isAccessible = true }.get(sse)) {
+            "The client has no active request"
+        } as String
 
     @Test
     fun testBacklogUsesOneDispatcherTaskAndKeepsStreamOrder() {
@@ -331,6 +333,88 @@ class NitroSseCoordinatorTest {
         assertEquals(SseState.CLOSED, sse.getState())
         val lastId = NitroSse::class.java.getDeclaredField("lastProcessedId").apply { isAccessible = true }.get(sse)
         assertEquals("1", lastId)
+    }
+
+    /** Fails the running attempt with [code] and calls [action] from the listener of the resulting `error` event. */
+    private fun failAndCallFromErrorListener(code: Int, action: (NitroSse) -> Unit): NitroSse {
+        val sse = NitroSse(dispatcher)
+        var isFirstError = true
+        val requestId = startDetached(sse) { events ->
+            if (isFirstError && events.any { it.type == SseEventType.ERROR }) {
+                isFirstError = false
+                action(sse)
+            }
+        }
+        sse.connectionDidFail(null, createResponse(code, "Error"), null, requestId)
+        drainLoopers()
+        assertFalse("The error listener must have run", isFirstError)
+        return sse
+    }
+
+    @Test
+    fun testStateIsUpdatedBeforeTheErrorListenerRuns() {
+        var terminal: SseState? = null
+        failAndCallFromErrorListener(400) { terminal = it.getState() }
+        assertEquals(SseState.FAILED, terminal)
+
+        var retryable: SseState? = null
+        failAndCallFromErrorListener(500) { retryable = it.getState() }
+        assertEquals(SseState.RECONNECTING, retryable)
+    }
+
+    @Test
+    fun testStartFromTheErrorListenerRecoversFromATerminalFailure() {
+        val sse = failAndCallFromErrorListener(400) { it.start() }
+
+        assertTrue("start() must not be ignored or cancelled by the failure", sse.isActive())
+        assertNotNull("A new attempt must have been made", currentRequestId(sse))
+    }
+
+    @Test
+    fun testRestartFromTheErrorListenerRecoversFromATerminalFailure() {
+        val sse = failAndCallFromErrorListener(400) { it.restart() }
+
+        assertTrue("restart() must not be cancelled by the failure", sse.isActive())
+        assertNotNull("A new attempt must have been made", currentRequestId(sse))
+    }
+
+    @Test
+    fun testStartFromTheErrorListenerRetriesNowWithoutWaitingForTheBackoff() {
+        val sse = failAndCallFromErrorListener(500) { it.start() }
+
+        assertNotNull("A new attempt must have been made without a delay", currentRequestId(sse))
+    }
+
+    @Test
+    fun testStopFromTheErrorListenerOfARetryableFailureCloses() {
+        val sse = failAndCallFromErrorListener(500) { it.stop() }
+        dispatcher.advanceTimeBy(60_000)
+        drainLoopers()
+
+        assertFalse(sse.isActive())
+        assertEquals(SseState.CLOSED, sse.getState())
+    }
+
+    /** A network change restarts the stream inline on the dispatcher, ahead of a task that start() queued. */
+    @Test
+    fun testASupersededStartTaskDoesNotDetachTheNewerConnection() {
+        val sse = NitroSse(dispatcher)
+        startDetached(sse) { _ -> }
+        sse.stop()
+        drainLoopers()
+
+        lateinit var newerRequestId: String
+        dispatcher.post {
+            sse.start() // what the JS thread does while the dispatcher is busy: only queues its connection task
+            sse.restart()
+            newerRequestId = currentRequestId(sse)
+        }
+        drainLoopers()
+
+        assertEquals("The live connection must keep its request id", newerRequestId, currentRequestId(sse))
+        sse.connectionDidOpen(createResponse(200, "OK"), newerRequestId)
+        drainLoopers()
+        assertEquals(SseState.OPEN, sse.getState())
     }
 
     @Test
