@@ -403,11 +403,12 @@ export interface SseClient {
    * Register a lifecycle listener. The names 'open', 'error', 'close', 'heartbeat' and 'state' only
    * receive events of that `type`; a server event with one of these names is delivered to 'message'
    * listeners.
+   * @returns A function that removes the listener. It does nothing once the client is disposed.
    */
   addEventListener<K extends keyof SseLifecycleEventMap>(
     type: K,
     listener: (event: SseLifecycleEventMap[K]) => void
-  ): void;
+  ): () => void;
   /**
    * Register a listener for server events: 'message', or a custom SSE event name (from the 'event:'
    * field).
@@ -415,7 +416,7 @@ export interface SseClient {
   addEventListener<TData = unknown, K extends string = string>(
     type: SseServerEventName<K>,
     listener: SseListener<TData>
-  ): void;
+  ): () => void;
   /**
    * Register one listener for a name that may be a lifecycle name or a server event name, such as a
    * variable of type `SseEventType`. Narrow the event by `type`.
@@ -423,7 +424,7 @@ export interface SseClient {
   addEventListener<TData = unknown>(
     type: string,
     listener: (event: SseEvent<TData>) => void
-  ): void;
+  ): () => void;
 
   /**
    * Unregister a listener.

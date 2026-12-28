@@ -909,6 +909,38 @@ describe('NitroSseModule Unit Tests', () => {
       jest.useRealTimers();
     });
 
+    it('returns a function from addEventListener that removes the listener', () => {
+      jest.isolateModules(() => {
+        const client = require('../index').createNitroSse({ url: TEST_URL });
+        const onEvent = mockNative.setup.mock.calls.at(-1)[1];
+        const removed = jest.fn();
+        const kept = jest.fn();
+        const unsubscribe = client.addEventListener(' message ', removed);
+        client.addEventListener('message', kept);
+        unsubscribe();
+        unsubscribe();
+        onEvent([{ type: 'message', data: 'a' }]);
+
+        expect(removed).not.toHaveBeenCalled();
+        expect(kept).toHaveBeenCalledTimes(1);
+
+        client.addEventListener('heartbeat', removed)();
+        expect(mockNative.setHeartbeatEventsEnabled.mock.calls).toEqual([
+          [true],
+          [false],
+        ]);
+      });
+    });
+
+    it('allows unsubscribing after dispose', () => {
+      jest.isolateModules(() => {
+        const client = require('../index').createNitroSse({ url: TEST_URL });
+        const unsubscribe = client.addEventListener('open', jest.fn());
+        client.dispose();
+        expect(unsubscribe).not.toThrow();
+      });
+    });
+
     it('passes the request context on native', async () => {
       const onBeforeRequest = jest.fn().mockResolvedValue({});
       let client: any;

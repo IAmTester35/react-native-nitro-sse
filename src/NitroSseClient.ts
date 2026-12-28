@@ -498,7 +498,7 @@ export class NitroSseClient implements SseClient {
   }
 
   // The typed overloads are declared once, on SseClient.
-  addEventListener(type: string, listener: (event: never) => void): void {
+  addEventListener(type: string, listener: (event: never) => void): () => void {
     this._checkDisposed();
     if (typeof type !== 'string' || !type.trim()) {
       throw new NitroSseValidationError(
@@ -523,6 +523,9 @@ export class NitroSseClient implements SseClient {
     }
     this._listeners.get(cleanType)!.add(listener as AnyListener);
     this._syncHeartbeatForwarding();
+    return () => {
+      if (!this._isDisposed) this.removeEventListener(cleanType, listener);
+    };
   }
 
   // The typed overloads are declared once, on SseClient.

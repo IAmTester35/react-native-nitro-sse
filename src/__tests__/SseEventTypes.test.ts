@@ -80,6 +80,13 @@ export function typeChecks(
   client.addEventListener(eventType as 'error' | 'price', onServerEvent);
   // Without a lifecycle name, a union keeps the message listener
   client.addEventListener(eventType as 'message' | 'price', onServerEvent);
+
+  // Listeners of different kinds can be removed together
+  expectType<Array<() => void>>([
+    client.addEventListener('state', (ev) => ev.retryDelayMs),
+    client.addEventListener('price', onServerEvent),
+    client.addEventListener(eventType, onAnyEvent),
+  ]);
 }
 
 describe('SseEvent types', () => {
