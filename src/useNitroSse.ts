@@ -524,6 +524,8 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
         clientRef.current = null;
         setClient(null);
       }
+      // Nothing may create a client after unmount
+      creationFailedRef.current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -551,24 +553,33 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
     };
   }, [client, hasHeartbeat, forwardHeartbeat]);
 
-  // Replace the static headers on the live client (no reconnect); `undefined` clears them.
-  // If the client could not be created, new headers are a reason to try again.
+  // Replace the static headers on the live client (no reconnect); `undefined` clears them. They are also kept for
+  // a client created later. If the client could not be created, new headers are a reason to try again.
+  const applyHeaders = useCallback(
+    (newHeaders: Record<string, string> | undefined) => {
+      if (clientRef.current) {
+        try {
+          clientRef.current.setHeaders(newHeaders ?? {});
+        } catch (err) {
+          logError('[useNitroSse] Failed to set headers:', err);
+          return;
+        }
+      }
+      headersRef.current = newHeaders;
+      if (creationFailedRef.current && validUrlRef.current !== null) {
+        initializeClient(validUrlRef.current);
+      }
+    },
+    [initializeClient]
+  );
+
   useEffect(() => {
     if (lastSyncedHeadersKeyRef.current === headersKey) {
       return;
     }
     lastSyncedHeadersKeyRef.current = headersKey;
-
-    if (clientRef.current) {
-      try {
-        clientRef.current.setHeaders(headersRef.current ?? {});
-      } catch (err) {
-        logError('[useNitroSse] Failed to set headers:', err);
-      }
-    } else if (creationFailedRef.current && validUrlRef.current !== null) {
-      initializeClient(validUrlRef.current);
-    }
-  }, [headersKey, initializeClient]);
+    applyHeaders(headersRef.current);
+  }, [headersKey, applyHeaders]);
 
   // Imperative control callbacks wrapped in useCallback for stable references
   const start = useCallback(() => {
@@ -638,22 +649,6 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
     }
   }, []);
 
-  const setHeaders = useCallback((newHeaders: Record<string, string>) => {
-    if (clientRef.current) {
-      try {
-        clientRef.current.setHeaders(newHeaders);
-        // Kept for a client created later, until the `headers` option changes
-        headersRef.current = newHeaders;
-      } catch (err) {
-        logError('[useNitroSse] Failed to set headers:', err);
-      }
-    } else {
-      devWarn(
-        '[useNitroSse] setHeaders() was called before the client was initialized.'
-      );
-    }
-  }, []);
-
   const setLastProcessedId = useCallback((id: string) => {
     if (clientRef.current) {
       try {
@@ -686,7 +681,7 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
     stop,
     restart,
     flush,
-    setHeaders,
+    setHeaders: applyHeaders,
     setLastProcessedId,
     getStats,
   };
