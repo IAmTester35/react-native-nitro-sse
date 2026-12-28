@@ -132,6 +132,30 @@ class SseFailureClassifierTest {
     }
 
     @Test
+    fun `classify stops on every client error that a retry cannot fix`() {
+        val policy = SseFailurePolicyInput(
+            hasInterceptor = true,
+            nextAuthAttempt = 1,
+            maxAuthRetries = 3,
+            maxRetryIntervalMs = 30_000L,
+            hasOpened = false
+        )
+        for (code in listOf(404, 405, 409, 410, 413, 422, 451, 499)) {
+            assertEquals(
+                SseFailureDecision.FailAndStop(
+                    "Fatal Error ($code). Stopping.",
+                    code.toDouble(),
+                    SseEventReason.HTTP_ERROR
+                ),
+                SseFailureClassifier.classify(
+                    SseFailureClassifier.buildContext(null, makeResponse(code), null),
+                    policy
+                )
+            )
+        }
+    }
+
+    @Test
     fun `classify handles auth decisions`() {
         val ctx403 = SseFailureClassifier.buildContext(null, makeResponse(403), null)
 
@@ -201,7 +225,11 @@ class SseFailureClassifierTest {
 
         val ctx429 = SseFailureClassifier.buildContext(null, makeResponse(429), null)
         assertEquals(
-            SseFailureDecision.RateLimitBackoff("Rate Limited (429). Retrying with backoff...", 429.0),
+            SseFailureDecision.TransientRetry(
+                "Rate Limited (429). Retrying with backoff...",
+                429.0,
+                SseEventReason.HTTP_ERROR
+            ),
             SseFailureClassifier.classify(ctx429, policy)
         )
 

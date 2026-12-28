@@ -762,10 +762,6 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
                 )
                 scheduleReconnect(true, reason, connectionAttemptVersion.get(), decision.delayMs)
             }
-            is SseFailureDecision.RateLimitBackoff -> {
-                pushErrorEvent(decision.message, decision.statusCode, reason, data = errorBody)
-                scheduleReconnect(true, reason, connectionAttemptVersion.get())
-            }
             is SseFailureDecision.TransientRetry -> {
                 pushErrorEvent(decision.message, decision.statusCode, reason, data = errorBody)
                 scheduleReconnect(true, reason, connectionAttemptVersion.get())

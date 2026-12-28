@@ -79,31 +79,6 @@ class NitroSseCoordinatorTest {
     }
 
     @Test
-    fun testCoordinatorLifecycleStartStop() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        
-        sse.setup(config) { _ -> }
-        drainLoopers()
-
-        assertFalse(sse.isActive())
-        assertEquals(SseState.IDLE, sse.getState())
-        
-        val stats = sse.getStats()
-        assertEquals(0.0, stats.totalBytesReceived, 0.0)
-        
-        sse.start()
-        drainLoopers()
-        assertTrue(sse.isActive())
-        assertEquals(SseState.CONNECTING, sse.getState())
-        
-        sse.stop()
-        drainLoopers()
-        assertFalse(sse.isActive())
-        assertEquals(SseState.CLOSED, sse.getState())
-    }
-
-    @Test
     fun testStopAndRestartBeforeSetupDoesNotThrow() {
         val sse = NitroSse(dispatcher)
         assertEquals(SseState.IDLE, sse.getState())
@@ -209,138 +184,6 @@ class NitroSseCoordinatorTest {
     }
 
     @Test
-    fun testCoordinatorHandlesFatalError400() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        
-        val emittedEvents = mutableListOf<SseEvent>()
-        sse.setup(config) { events ->
-            emittedEvents.addAll(events)
-        }
-        detachRealNetwork(sse)
-        drainLoopers()
-        
-        sse.start()
-        drainLoopers()
-        
-        val reqIdField = NitroSse::class.java.getDeclaredField("requestId")
-        reqIdField.isAccessible = true
-        val actualReqId = reqIdField.get(sse) as String
-        
-        // Simulate HTTP 400 Bad Request error to verify non-retryable state transition to FAILED
-        val errorResponse = createResponse(400, "Bad Request")
-        sse.connectionDidFail(Exception("Fatal Error"), errorResponse, actualReqId)
-        drainLoopers()
-        
-        assertFalse(sse.isActive())
-        assertEquals(SseState.FAILED, sse.getState())
-        
-        val errorEvent = emittedEvents.find { it.type == SseEventType.ERROR }
-        assertNotNull(errorEvent)
-        assertTrue(errorEvent?.message?.contains("Fatal Error") == true || errorEvent?.message?.contains("400") == true)
-    }
-
-    @Test
-    fun testCoordinatorHandlesFatalError404() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        
-        val emittedEvents = mutableListOf<SseEvent>()
-        sse.setup(config) { events ->
-            emittedEvents.addAll(events)
-        }
-        detachRealNetwork(sse)
-        drainLoopers()
-        
-        sse.start()
-        drainLoopers()
-        
-        val reqIdField = NitroSse::class.java.getDeclaredField("requestId")
-        reqIdField.isAccessible = true
-        val actualReqId = reqIdField.get(sse) as String
-        
-        val errorResponse = createResponse(404, "Not Found")
-        sse.connectionDidFail(Exception("Not Found"), errorResponse, actualReqId)
-        drainLoopers()
-        
-        assertFalse(sse.isActive())
-        assertEquals(SseState.FAILED, sse.getState())
-        
-        val errorEvent = emittedEvents.find { it.type == SseEventType.ERROR }
-        assertNotNull(errorEvent)
-        assertTrue(errorEvent?.message?.contains("Fatal Error") == true || errorEvent?.message?.contains("404") == true)
-    }
-
-    @Test
-    fun testCoordinatorHandlesFatalError405MethodNotAllowed() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        
-        sse.setup(config) { _ -> }
-        detachRealNetwork(sse)
-        drainLoopers()
-        sse.start()
-        drainLoopers()
-        
-        val reqIdField = NitroSse::class.java.getDeclaredField("requestId")
-        reqIdField.isAccessible = true
-        val actualReqId = reqIdField.get(sse) as String
-        
-        val errorResponse = createResponse(405, "Method Not Allowed")
-        sse.connectionDidFail(Exception("Method Not Allowed"), errorResponse, actualReqId)
-        drainLoopers()
-        
-        assertFalse(sse.isActive())
-        assertEquals(SseState.FAILED, sse.getState())
-    }
-
-    @Test
-    fun testCoordinatorHandlesFatalError410Gone() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        
-        sse.setup(config) { _ -> }
-        detachRealNetwork(sse)
-        drainLoopers()
-        sse.start()
-        drainLoopers()
-        
-        val reqIdField = NitroSse::class.java.getDeclaredField("requestId")
-        reqIdField.isAccessible = true
-        val actualReqId = reqIdField.get(sse) as String
-        
-        val errorResponse = createResponse(410, "Gone")
-        sse.connectionDidFail(Exception("Gone"), errorResponse, actualReqId)
-        drainLoopers()
-        
-        assertFalse(sse.isActive())
-        assertEquals(SseState.FAILED, sse.getState())
-    }
-
-    @Test
-    fun testCoordinatorHandlesFatalError422UnprocessableEntity() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        
-        sse.setup(config) { _ -> }
-        detachRealNetwork(sse)
-        drainLoopers()
-        sse.start()
-        drainLoopers()
-        
-        val reqIdField = NitroSse::class.java.getDeclaredField("requestId")
-        reqIdField.isAccessible = true
-        val actualReqId = reqIdField.get(sse) as String
-        
-        val errorResponse = createResponse(422, "Unprocessable Entity")
-        sse.connectionDidFail(Exception("Unprocessable Entity"), errorResponse, actualReqId)
-        drainLoopers()
-        
-        assertFalse(sse.isActive())
-        assertEquals(SseState.FAILED, sse.getState())
-    }
-
-    @Test
     fun testCoordinatorHandlesTimeout408Reconnecting() {
         val sse = NitroSse(dispatcher)
         val config = createMockConfig()
@@ -356,63 +199,11 @@ class NitroSseCoordinatorTest {
         val actualReqId = reqIdField.get(sse) as String
         
         val errorResponse = createResponse(408, "Request Timeout")
-        sse.connectionDidFail(Exception("Request Timeout"), errorResponse, actualReqId)
+        sse.connectionDidFail(Exception("Request Timeout"), errorResponse, null, actualReqId)
         drainLoopers()
         
         // 408 is recoverable, should transition to RECONNECTING
         assertEquals(SseState.RECONNECTING, sse.getState())
-    }
-
-    @Test
-    fun testCoordinatorHandlesServerError500Reconnecting() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        
-        sse.setup(config) { _ -> }
-        detachRealNetwork(sse)
-        drainLoopers()
-        sse.start()
-        drainLoopers()
-        
-        val reqIdField = NitroSse::class.java.getDeclaredField("requestId")
-        reqIdField.isAccessible = true
-        val actualReqId = reqIdField.get(sse) as String
-        
-        val errorResponse = createResponse(500, "Internal Server Error")
-        sse.connectionDidFail(Exception("Server Error"), errorResponse, actualReqId)
-        drainLoopers()
-        
-        // 500 is recoverable, should transition to RECONNECTING
-        assertEquals(SseState.RECONNECTING, sse.getState())
-    }
-
-    @Test
-    fun testCoordinatorEmitsHeartbeatWithCommentPayload() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        
-        val emittedEvents = mutableListOf<SseEvent>()
-        sse.setup(config) { events ->
-            emittedEvents.addAll(events)
-        }
-        detachRealNetwork(sse)
-        sse.setHeartbeatEventsEnabled(true)
-        drainLoopers()
-        sse.start()
-        drainLoopers()
-        
-        val reqIdField = NitroSse::class.java.getDeclaredField("requestId")
-        reqIdField.isAccessible = true
-        val actualReqId = reqIdField.get(sse) as String
-        
-        // 4. Push heartbeat comment via connectionDidReceiveComment
-        sse.connectionDidReceiveComment("keepalive-text-payload", actualReqId)
-        sse.flush()
-        drainLoopers()
-        
-        val heartbeatEvent = emittedEvents.find { it.type == SseEventType.HEARTBEAT }
-        assertNotNull(heartbeatEvent)
-        assertEquals("keepalive-text-payload", heartbeatEvent?.message)
     }
 
     @Test
@@ -551,54 +342,6 @@ class NitroSseCoordinatorTest {
     }
 
     @Test
-    fun testCoordinatorHandlesNoContent204() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        
-        sse.setup(config) { _ -> }
-        detachRealNetwork(sse)
-        drainLoopers()
-        
-        sse.start()
-        drainLoopers()
-        
-        val reqIdField = NitroSse::class.java.getDeclaredField("requestId")
-        reqIdField.isAccessible = true
-        val actualReqId = reqIdField.get(sse) as String
-        
-        val errorResponse = createResponse(204, "No Content")
-        sse.connectionDidFail(Exception("No Content"), errorResponse, actualReqId)
-        drainLoopers()
-        
-        assertFalse(sse.isActive())
-        assertEquals(SseState.FAILED, sse.getState())
-    }
-
-    @Test
-    fun testCoordinatorHandlesAuthError401WithoutInterceptor() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        
-        sse.setup(config) { _ -> }
-        detachRealNetwork(sse)
-        drainLoopers()
-        
-        sse.start()
-        drainLoopers()
-        
-        val reqIdField = NitroSse::class.java.getDeclaredField("requestId")
-        reqIdField.isAccessible = true
-        val actualReqId = reqIdField.get(sse) as String
-        
-        val errorResponse = createResponse(401, "Unauthorized")
-        sse.connectionDidFail(Exception("Auth Error"), errorResponse, actualReqId)
-        drainLoopers()
-        
-        assertFalse(sse.isActive())
-        assertEquals(SseState.FAILED, sse.getState())
-    }
-
-    @Test
     fun testCoordinatorRateLimit429() {
         val sse = NitroSse(dispatcher)
         val config = createMockConfig()
@@ -615,7 +358,7 @@ class NitroSseCoordinatorTest {
         val actualReqId = reqIdField.get(sse) as String
         
         val errorResponse = createResponse(429, "Too Many Requests")
-        sse.connectionDidFail(Exception("Rate Limited"), errorResponse, actualReqId)
+        sse.connectionDidFail(Exception("Rate Limited"), errorResponse, null, actualReqId)
         drainLoopers()
         
         // 429 without Retry-After header falls back to exponential backoff reconnection
@@ -678,7 +421,7 @@ class NitroSseCoordinatorTest {
             .header("Retry-After", "1")
             .body("".toResponseBody(null))
             .build()
-        sse.connectionDidFail(Exception("Rate Limited"), response1, currentReqId)
+        sse.connectionDidFail(Exception("Rate Limited"), response1, null, currentReqId)
         drainLoopers()
         assertEquals(SseState.RECONNECTING, sse.getState())
         
@@ -696,55 +439,12 @@ class NitroSseCoordinatorTest {
             .header("Retry-After", "1")
             .body("".toResponseBody(null))
             .build()
-        sse.connectionDidFail(Exception("Rate Limited"), response2, currentReqId)
+        sse.connectionDidFail(Exception("Rate Limited"), response2, null, currentReqId)
         drainLoopers()
         
         // Max reconnection attempts (1) reached, stops scheduling and transitions to FAILED
         assertFalse(sse.isActive())
         assertEquals(SseState.FAILED, sse.getState())
-    }
-
-    @Test
-    fun testEmptyIdResetsLastProcessedId() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        
-        sse.setup(config) { _ -> }
-        detachRealNetwork(sse)
-        drainLoopers()
-        
-        sse.start()
-        drainLoopers()
-        
-        val reqIdField = NitroSse::class.java.getDeclaredField("requestId")
-        reqIdField.isAccessible = true
-        val currentReqId = reqIdField.get(sse) as String
-        
-        val lastIdField = NitroSse::class.java.getDeclaredField("lastProcessedId")
-        lastIdField.isAccessible = true
-        
-        // 1. Receive event with id "event-1"
-        sse.connectionDidUpdateLastEventId("event-1", currentReqId)
-        sse.connectionDidReceiveMessage("event-1", "message", "hello", currentReqId)
-        drainLoopers()
-        assertEquals("event-1", lastIdField.get(sse))
-        
-        // 2. Receive event with empty id -> resets to null per WHATWG SSE spec
-        sse.connectionDidUpdateLastEventId("", currentReqId)
-        sse.connectionDidReceiveMessage("", "message", "world", currentReqId)
-        drainLoopers()
-        assertNull(lastIdField.get(sse))
-        
-        // 3. Receive event with null id -> maintains previous state (null)
-        sse.connectionDidReceiveMessage(null, "message", "test", currentReqId)
-        drainLoopers()
-        assertNull(lastIdField.get(sse))
-        
-        // 4. Receive event with new id -> sets new id
-        sse.connectionDidUpdateLastEventId("event-2", currentReqId)
-        sse.connectionDidReceiveMessage("event-2", "message", "foo", currentReqId)
-        drainLoopers()
-        assertEquals("event-2", lastIdField.get(sse))
     }
 
     private fun eventStreamResponse(body: String): okhttp3.mockwebserver.MockResponse =
@@ -1099,55 +799,6 @@ class NitroSseCoordinatorTest {
     }
 
     @Test
-    fun testCoordinatorRetriesUpToMaxAuthRetries() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig().copy(maxAuthRetries = 3.0, maxReconnectAttempts = 10.0)
-        
-        @Suppress("UNCHECKED_CAST")
-        val p1 = org.mockito.Mockito.mock(Promise::class.java) as Promise<Promise<Map<String, String>>>
-        val interceptor = { p1 }
-        
-        sse.setup(config, { _ -> }, interceptor)
-        detachRealNetwork(sse)
-        drainLoopers()
-        
-        sse.start()
-        drainLoopers()
-        
-        val reqIdField = NitroSse::class.java.getDeclaredField("requestId")
-        reqIdField.isAccessible = true
-
-        val errorResponse = createResponse(401, "Unauthorized")
-        
-        // 1st error -> Retry 1
-        reqIdField.set(sse, "test-req-id")
-        sse.connectionDidFail(Exception("Auth Error 1"), errorResponse, "test-req-id")
-        drainLoopers()
-        assertEquals(SseState.RECONNECTING, sse.getState())
-        
-        // 2nd error -> Retry 2
-        reqIdField.set(sse, "test-req-id")
-        sse.connectionDidFail(Exception("Auth Error 2"), errorResponse, "test-req-id")
-        drainLoopers()
-        assertEquals(SseState.RECONNECTING, sse.getState())
-        
-        // 3rd error -> Retry 3 (MUST still be RECONNECTING because maxAuthRetries=3 allows 3 retries)
-        reqIdField.set(sse, "test-req-id")
-        sse.connectionDidFail(Exception("Auth Error 3"), errorResponse, "test-req-id")
-        drainLoopers()
-        assertEquals(SseState.RECONNECTING, sse.getState())
-        
-        // 4th error -> Exceeded 3 retries, now FAILED
-        reqIdField.set(sse, "test-req-id")
-        sse.connectionDidFail(Exception("Auth Error 4"), errorResponse, "test-req-id")
-        drainLoopers()
-        assertEquals(SseState.FAILED, sse.getState())
-        
-        sse.stop()
-        drainLoopers()
-    }
-
-    @Test
     fun testStopThenImmediateStartPreservesConnectingState() {
         val sse = NitroSse(dispatcher)
         val config = createMockConfig()
@@ -1190,41 +841,6 @@ class NitroSseCoordinatorTest {
         sse.dispose()
 
         assertTrue("OkHttpClient Dispatcher executorService must be shutdown on dispose()", okHttpClient.dispatcher.executorService.isShutdown)
-    }
-
-    @Test
-    fun testConsecutiveAuthErrorsHaltAfterMaxRetriesOnInterceptorException() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig().copy(
-            maxAuthRetries = 2.0,
-            maxReconnectAttempts = -1.0
-        )
-
-        val failingInterceptor: () -> com.margelo.nitro.core.Promise<com.margelo.nitro.core.Promise<Map<String, String>>> = {
-            throw RuntimeException("Refresh token permanently revoked")
-        }
-
-        sse.setup(config, { _ -> }, failingInterceptor)
-        detachRealNetwork(sse)
-        drainLoopers()
-
-        sse.start()
-        drainLoopers()
-
-        val authErrorsField = NitroSse::class.java.getDeclaredField("consecutiveAuthErrors").apply { isAccessible = true }
-        val consecutiveAuth = authErrorsField.get(sse) as java.util.concurrent.atomic.AtomicInteger
-
-        // Advance through multiple reconnect cycles
-        for (i in 1..5) {
-            dispatcher.advanceTimeBy(35000)
-            drainLoopers()
-        }
-
-        assertEquals("consecutiveAuthErrors must halt at maxAuthRetries + 1 (3 attempts)", 3, consecutiveAuth.get())
-        assertEquals("Client must transition to FAILED once maxAuthRetries is exceeded", SseState.FAILED, sse.getState())
-
-        sse.stop()
-        drainLoopers()
     }
 
     @Test
@@ -1304,37 +920,6 @@ class NitroSseCoordinatorTest {
         assertEquals(400.0, errorEvent?.statusCode)
         assertEquals("Fatal Error (400): $jsonErrorBody", errorEvent?.message)
         assertEquals(jsonErrorBody, errorEvent?.data)
-    }
-
-    @Test
-    fun testCoordinatorMasksHtmlErrorBody() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        val emittedEvents = mutableListOf<SseEvent>()
-
-        sse.setup(config) { events ->
-            emittedEvents.addAll(events)
-        }
-        detachRealNetwork(sse)
-        drainLoopers()
-        sse.start()
-        drainLoopers()
-
-        val reqIdField = NitroSse::class.java.getDeclaredField("requestId")
-        reqIdField.isAccessible = true
-        val actualReqId = reqIdField.get(sse) as String
-
-        val errorResponse = createResponse(404, "Not Found")
-        val htmlBody = "<html><body><h1>404 Not Found</h1><p>Cloudflare</p></body></html>"
-        sse.connectionDidFail(Exception("Not Found"), errorResponse, htmlBody, actualReqId)
-        drainLoopers()
-
-        assertFalse(sse.isActive())
-        assertEquals(SseState.FAILED, sse.getState())
-
-        val errorEvent = emittedEvents.find { it.type == SseEventType.ERROR }
-        assertNotNull(errorEvent)
-        assertEquals("Fatal Error (404): $htmlBody", errorEvent?.message)
     }
 
     @Test

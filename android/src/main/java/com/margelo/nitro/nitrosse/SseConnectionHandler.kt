@@ -35,7 +35,6 @@ class InvalidContentTypeException(message: String) : IOException(message)
  */
 interface SseEventSource {
     fun cancel()
-    fun request(): Request
 }
 
 /**
@@ -52,10 +51,6 @@ interface SseConnectionDelegate {
     fun connectionDidEncounterParseError(requestId: String) {}
     fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {}
     fun connectionDidClose(requestId: String)
-}
-
-fun SseConnectionDelegate.connectionDidFail(t: Throwable?, response: Response?, requestId: String) {
-    connectionDidFail(t, response, null, requestId)
 }
 
 private fun dispatchInvalidContentType(
@@ -114,8 +109,6 @@ internal class RealSseEventSource(
         }
         newCall.enqueue(this)
     }
-
-    override fun request(): Request = request
 
     override fun cancel() {
         synchronized(this) {

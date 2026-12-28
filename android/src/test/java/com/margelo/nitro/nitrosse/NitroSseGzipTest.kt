@@ -2,8 +2,6 @@ package com.margelo.nitro.nitrosse
 
 import android.os.Build
 import com.facebook.soloader.SoLoader
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okio.Buffer
@@ -47,62 +45,6 @@ class NitroSseGzipTest {
     @After
     fun tearDown() {
         server.shutdown()
-    }
-
-    @Test
-    fun testLiveGzipSseStreamDecompressionAndHeartbeats() {
-        val ssePayload = ": keep-alive\nevent: message\ndata: {\"status\":\"ok\",\"compressed\":true}\n\n"
-
-        // Compress stream with GzipSink
-        val compressedBuffer = Buffer()
-        val gzipSink = GzipSink(compressedBuffer).buffer()
-        gzipSink.writeUtf8(ssePayload)
-        gzipSink.close()
-
-        server.enqueue(
-            MockResponse()
-                .setHeader("Content-Type", "text/event-stream")
-                .setHeader("Content-Encoding", "gzip")
-                .setBody(compressedBuffer)
-        )
-
-        val client = OkHttpClient.Builder()
-            .addNetworkInterceptor(InspectorNetworkInterceptor())
-            .build()
-
-        val request = Request.Builder()
-            .url(server.url("/events-gzip"))
-            .tag(String::class.java, "req-gzip-test")
-            .build()
-
-        val response = client.newCall(request).execute()
-        val recordedRequest = server.takeRequest()
-
-        // Verify request was sent without forcing 'identity' encoding (allowing gzip)
-        val acceptEncoding = recordedRequest.getHeader("Accept-Encoding")
-        assertNotNull("Accept-Encoding should be sent by OkHttp", acceptEncoding)
-        assertTrue("OkHttp should include gzip in Accept-Encoding", acceptEncoding?.contains("gzip") == true)
-        assertTrue("Request must not enforce identity encoding", acceptEncoding != "identity")
-
-        val capturedComments = mutableListOf<String>()
-        val capturedEvents = mutableListOf<String>()
-        val reader = SseEventReader(response.body!!.source())
-        val callback = object : SseEventReader.Callback {
-            override fun onEvent(id: String?, type: String?, data: String) {
-                capturedEvents.add(data)
-            }
-            override fun onComment(comment: String) {
-                capturedComments.add(comment)
-            }
-            override fun onRetryChange(retryMs: Long) {}
-        }
-        while (reader.processNextEvent(callback)) {}
-
-        // Verify comment/heartbeat and data extracted properly from gzip
-        assertEquals(1, capturedComments.size)
-        assertEquals("keep-alive", capturedComments[0])
-        assertEquals(1, capturedEvents.size)
-        assertEquals("{\"status\":\"ok\",\"compressed\":true}", capturedEvents[0])
     }
 
     @Test

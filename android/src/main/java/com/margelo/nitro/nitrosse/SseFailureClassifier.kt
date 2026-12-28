@@ -16,7 +16,6 @@ internal object SseHttpStatus {
     const val FORBIDDEN = 403
     const val REQUEST_TIMEOUT = 408
     const val TOO_MANY_REQUESTS = 429
-    const val TOO_MANY_REQUESTS_DOUBLE = 429.0
     const val CLIENT_ERROR_MAX = 499
     const val INTERNAL_ERROR = 500
     const val SERVICE_UNAVAILABLE = 503
@@ -104,9 +103,6 @@ internal sealed class SseFailureDecision {
         override val reason get() = SseEventReason.AUTH_ERROR
     }
     data class RetryAfter(val message: String, val statusCode: Double, val delayMs: Long) : SseFailureDecision() {
-        override val reason get() = SseEventReason.HTTP_ERROR
-    }
-    data class RateLimitBackoff(val message: String, val statusCode: Double) : SseFailureDecision() {
         override val reason get() = SseEventReason.HTTP_ERROR
     }
     data class TransientRetry(
@@ -246,9 +242,10 @@ internal object SseFailureClassifier {
                 )
             }
             statusCode == SseHttpStatus.TOO_MANY_REQUESTS ->
-                SseFailureDecision.RateLimitBackoff(
+                SseFailureDecision.TransientRetry(
                     message = "Rate Limited (429). Retrying with backoff...",
-                    statusCode = SseHttpStatus.TOO_MANY_REQUESTS_DOUBLE
+                    statusCode = statusCode.toDouble(),
+                    reason = SseEventReason.HTTP_ERROR
                 )
             else -> null
         }

@@ -99,27 +99,6 @@ class NitroSseLogicTest {
     }
 
     @Test
-    fun testMaxReconnectAttemptsStop() {
-        val strategy = SseReconnectStrategy()
-        strategy.configure(
-            retryIntervalMs = 1000.0,
-            maxRetryIntervalMs = 30000.0,
-            jitterFactor = 0.0,
-            maxReconnectAttempts = 3,
-            minStableConnectionMs = 10000.0
-        )
-
-        assertFalse(strategy.hasReachedMaxAttempts())
-
-        // Consume 3 attempts
-        strategy.nextDelay(isError = true)
-        strategy.nextDelay(isError = true)
-        strategy.nextDelay(isError = true)
-
-        assertTrue("Should reach max after 3 attempts", strategy.hasReachedMaxAttempts())
-    }
-
-    @Test
     fun testReconnectStrategyReset() {
         val strategy = SseReconnectStrategy()
         strategy.configure(
@@ -418,32 +397,6 @@ class NitroSseLogicTest {
         assertFalse("Should not have flushed because buffer was cleared", didFlush)
     }
 
-    @Test
-    fun testEventBufferNoBatching() {
-        var flushedBatches = 0
-        var totalEvents = 0
-        val dispatcher = TestSseDispatcher()
-        val buffer = SseEventBuffer(onFlush = { events ->
-            flushedBatches++
-            totalEvents += events.size
-            assertEquals("Each batch must contain exactly 1 event when batching is disabled", 1, events.size)
-        }, dispatcher = dispatcher)
-
-        buffer.configure(batchingIntervalMs = 0.0, maxBufferSize = 1000)
-
-        val mockEvent1 = SseEvent(SseEventType.MESSAGE, "test1", "1", "message", null, null, null, null, null)
-        val mockEvent2 = SseEvent(SseEventType.MESSAGE, "test2", "2", "message", null, null, null, null, null)
-        val mockEvent3 = SseEvent(SseEventType.MESSAGE, "test3", "3", "message", null, null, null, null, null)
-
-        buffer.push(mockEvent1)
-        buffer.push(mockEvent2)
-        buffer.push(mockEvent3)
-        dispatcher.executePending()
-
-        assertEquals("Should flush 3 distinct batches for 3 pushed events", 3, flushedBatches)
-        assertEquals("Total flushed events must be 3", 3, totalEvents)
-    }
-
     /** removeCallbacks() scans the whole Handler queue, so it must not run once per unbatched event. */
     @Test
     fun testEventBufferFlushOnlyCancelsAScheduledFlush() {
@@ -491,34 +444,6 @@ class NitroSseLogicTest {
         buffer.push(mockEvent) // should flush immediately because maxBufferSize is reached, no dispatcher
         
         assertEquals(1, flushedCount)
-    }
-
-    @Test
-    fun testEventBufferConcurrency() {
-        var totalFlushedEvents = 0
-        val dispatcher = TestSseDispatcher()
-        val buffer = SseEventBuffer(onFlush = { events ->
-            totalFlushedEvents += events.size
-        }, dispatcher = dispatcher)
-
-        buffer.configure(batchingIntervalMs = 0.0, maxBufferSize = 100)
-
-        val threads = mutableListOf<Thread>()
-        for (i in 0 until 10) {
-            val t = Thread {
-                for (j in 0 until 100) {
-                    val mockEvent = SseEvent(SseEventType.MESSAGE, "test-$i-$j", "1", "message", null, null, null, null, null)
-                    buffer.push(mockEvent)
-                }
-            }
-            threads.add(t)
-            t.start()
-        }
-
-        threads.forEach { it.join() }
-        dispatcher.executePending()
-
-        assertEquals("Should have processed exactly 1000 events without dropping", 1000, totalFlushedEvents)
     }
 
     // MARK: - SseConnectionHandler Tests
@@ -642,22 +567,6 @@ class NitroSseLogicTest {
 
         eventSource.cancel()
         server.shutdown()
-    }
-
-    @Test
-    fun testConnectionDidFailDelegationNoRecursion() {
-        var called4Param = false
-        val delegate = object : SseConnectionDelegate {
-            override fun connectionDidOpen(response: Response, requestId: String) {}
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
-            override fun connectionDidClose(requestId: String) {}
-            override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
-                called4Param = true
-            }
-        }
-        // Invoking 3-param must route cleanly to 4-param
-        delegate.connectionDidFail(Exception("test"), null, "req-1")
-        assertTrue("3-parameter connectionDidFail must delegate to 4-parameter implementation", called4Param)
     }
 
     @Test

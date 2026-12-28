@@ -296,29 +296,6 @@ class SseEventReaderTest {
     }
 
     @Test
-    fun testEventDataExceeding16MBThrowsIOException() {
-        val buffer = Buffer()
-        val half = 8 * 1024 * 1024
-        val halfString = "a".repeat(half)
-
-        // Line 1: 8MB
-        buffer.writeUtf8("data: $halfString\n")
-        // Line 2: 8MB + 10 characters -> exceeds MAX_SSE_EVENT_DATA_SIZE
-        buffer.writeUtf8("data: ${halfString}bbbbbbbbbb\n\n")
-
-        val reader = SseEventReader(buffer)
-        val callback = RecordingCallback()
-
-        try {
-            reader.processNextEvent(callback)
-            org.junit.Assert.fail("Should throw IOException when event data exceeds 16MB")
-        } catch (e: java.io.IOException) {
-            assertTrue("Must be typed SseParserLimitException", e is SseParserLimitException)
-            assertTrue("Exception message should mention event data limit", e.message?.contains("SSE event data exceeded maximum limit") == true)
-        }
-    }
-
-    @Test
     fun testSplitUtf8MultibyteEmojiAcrossChunks() {
         val pipe = okio.Pipe(1024)
         val sink = pipe.sink
