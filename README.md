@@ -24,6 +24,8 @@ Server-Sent Events (SSE) client for React Native built on Nitro Modules (JSI) wi
 | **Android** | Nitro Modules (JSI) + OkHttp             |
 | **Web**     | Pure JS `FetchSseDriver` (Fetch Streams) |
 
+Android requires API level 24 (Android 7.0) or higher.
+
 ---
 
 ## Installation
@@ -111,7 +113,7 @@ Inherits all [`SseClientOptions`](#configuration-reference-sseclientoptions) opt
 | :-------------- | :------------------------------------------------------------------------ | :------ | :----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `autoStart`     | `boolean`                                                                 | `true`  | Starts streaming on mount or when URL changes.                                                                                                   |
 | `events`        | `{ [K in keyof TEvents]?: (event: SseMessageEvent<TEvents[K]>) => void }` | —       | Typed handlers for named server events (`event: <name>`), including `open`, `error`, `close`, `heartbeat`, and `state`.                          |
-| `onMessage`     | `(event: SseMessageEvent<TMessage>) => void`                              | —       | Handler for unnamed events and `event: message` (also receives named events in `'legacy'` mode).                                                 |
+| `onMessage`     | `(event: SseMessageEvent<TMessage>) => void`                              | —       | Handler for unnamed events and `event: message`.                                                                                                 |
 | `onError`       | `(event: SseErrorEvent) => void`                                          | —       | Handler for transport or connection errors.                                                                                                      |
 | `onOpen`        | `(event: SseOpenEvent) => void`                                           | —       | Handler for stream open events.                                                                                                                  |
 | `onClose`       | `(event: SseCloseEvent) => void`                                          | —       | Handler for stream close events after `stop()` (server-closed streams reconnect instead).                                                        |
@@ -208,7 +210,6 @@ Options are fixed for a client's lifetime. To change the URL or options, call `d
 | `onBeforeRequest`       | `() => Promise<Record<string, string>>` | —          | Async hook to supply fresh headers before each connection attempt.                                                                                                                                           |
 | `onBatch`               | `(events: SseEvent[]) => void`          | —          | Receives each batch before per-event listeners run: all event types except `close` (check for `state: 'closed'` instead). Includes `heartbeat` only when a `heartbeat` listener is registered.               |
 | `autoParseJSON`         | `boolean`                               | `false`    | Parses `data` with `JSON.parse` into `parsedData` (supports any JSON root; `undefined` on invalid JSON).                                                                                                     |
-| `namedEventDispatch`    | `'whatwg' \| 'legacy'`                  | `'whatwg'` | Controls `event: <name>` delivery. `'whatwg'`: `<name>` listeners only. `'legacy'`: both `message` and `<name>` listeners, except [reserved names](#differences-from-whatwg-eventsource) (removed in v5).    |
 
 </details>
 
@@ -487,11 +488,11 @@ sse.addEventListener('message', (e) => {
 sse.addEventListener('price', (e) => updatePrice(e.data));
 ```
 
-In development, unhandled event names log a warning once per name. **Apps using `onBatch` do not get this warning**, so audit your `message` / `onMessage` handlers manually. To migrate gradually, set `namedEventDispatch: 'legacy'` (deprecated; removed in v5).
+In development, unhandled event names log a warning once per name. **Apps using `onBatch` do not get this warning**, so audit your `message` / `onMessage` handlers manually.
 
 ### Lifecycle listeners
 
-`open`, `error`, `close`, `heartbeat`, and `state` listeners (and their hook callbacks) no longer receive server events using those names, even with `namedEventDispatch: 'legacy'`. Use `message` listeners on the client or `events[name]` in the hook.
+`open`, `error`, `close`, `heartbeat`, and `state` listeners (and their hook callbacks) no longer receive server events using those names. Use `message` listeners on the client or `events[name]` in the hook.
 
 ```ts
 // 3.x
@@ -517,6 +518,10 @@ sse.setup({ url }, (events) => handleBatch(events));
 const sse = createNitroSse({ url, onBatch: (events) => handleBatch(events) });
 sse.addEventListener('heartbeat', () => {});
 ```
+
+### `getStats()` after `dispose()`
+
+On a disposed client, `getStats()` now throws `NitroSseDisposedError` instead of returning zeroed metrics. The hook's `getStats()` still returns `undefined`.
 
 ### `stale` state
 

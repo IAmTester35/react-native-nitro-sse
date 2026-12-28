@@ -122,7 +122,7 @@ Enables live SSE stream monitoring in **React Native DevTools Network Inspector*
 
 The `NitroSseClient.ts` wrapper drives an `SseDriver` (`NativeDriver` around the JSI object, or `FetchSseDriver` on Web). `createNitroSse(options)` validates the options and configures the driver once; changing the URL or an option means `dispose()` and a new client. It provides:
 
-- **Typed Event Listeners (`addEventListener` / `removeEventListener`)**: Named server events (`event: <name>`) reach only `<name>` listeners; unnamed ones reach `message` listeners. `namedEventDispatch: 'legacy'` (deprecated) also sends named events to `message`.
+- **Typed Event Listeners (`addEventListener` / `removeEventListener`)**: Named server events (`event: <name>`) reach only `<name>` listeners; unnamed ones reach `message` listeners.
 - **Reserved Lifecycle Names**: `open`, `error`, `close`, `heartbeat` and `state` listeners only receive lifecycle events. A server event using one of these names goes to `message` listeners (in `useNitroSse`: to `events[name]`).
 - **JSON Parsing (`autoParseJSON`)**: `JSON.parse` runs here, on the JS thread, before `onBatch` and the listeners see the batch. Native code and `FetchSseDriver` only pass the raw `data` string.
 - **Heartbeat Forwarding**: The client calls `setHeartbeatEventsEnabled` so that comments cross JSI only while a `heartbeat` listener is registered. Metrics and `readTimeoutMs` do not depend on it.

@@ -31,7 +31,7 @@ Because the library interfaces directly with OS-level networking and hardware li
 - **Objective**:
   - Verifies public API functions `createNitroSse()`, `getState()`, and `NitroSseClient.ts`.
   - Validates registration and removal of typed event listeners (`addEventListener` & `removeEventListener`).
-  - Ensures lifecycle events reach only their own listeners, and named events only `<name>` listeners (`namedEventDispatch`).
+  - Ensures lifecycle events reach only their own listeners, and named events only `<name>` listeners.
   - Tests option validation, `autoParseJSON`, `onBatch`, `setHeaders` and heartbeat forwarding. `FetchSseDriver.test.ts` covers the Web driver, `useNitroSse.test.tsx` the hook.
 - **Execution Command**:
   ```bash
@@ -46,11 +46,9 @@ Because the library interfaces directly with OS-level networking and hardware li
 - **Test Suite List**:
   - `NitroSseLogicTest.kt`: Tests core logic of `NitroSse.kt` (State machine, backoff, versioning, config parameter validation for `NaN`/infinity/negative numbers, interceptor timeouts).
   - `NitroSseCoordinatorTest.kt`: Tests thread coordination, combining event buffering with custom dispatchers and network monitor generation tracking.
-  - `NitroSseIntegrationTest.kt`: Integration tests for SSE data streaming over OkHttp.
   - `AndroidSseDispatcherTest.kt` & `TestSseDispatcher.kt`: Virtual-time dispatcher allowing immediate execution of async tasks without requiring real Android OS HandlerThreads.
   - `SseEventInboxTest.kt`: Tests the order and batching of events handed from OkHttp's thread to the dispatcher.
   - `SseDeliveryGateTest.kt` & `NitroSseBackpressureTest.kt`: Test the limit on events waiting for JS, the latter over real sockets; a blocked JS thread is simulated by not acknowledging batches.
-  - `HeartbeatScannerTest.kt`: Tests keep-alive ping comment filtering (`: keep-alive`).
 - **Execution Command**:
   ```bash
   yarn test:android
@@ -64,11 +62,12 @@ Because the library interfaces directly with OS-level networking and hardware li
 - **File Location**: `ios/Tests/`
 - **Test Suite List**:
   - `NitroSseWireProtocolTests.swift`: Tests WHATWG Server-Sent Events HTTP framing, multi-line data, comments, ID reset/null handling, retry directives, and UTF-8 multibyte chunk buffering.
-  - `SseConnectionHandlerTests.swift`: Tests native `URLSessionDataDelegate` connection, response headers, `text/event-stream` validation, HTTP 204/429 status codes, and `stop()` cancellation.
+  - `SseConnectionHandlerTests.swift`: Tests native `URLSessionDataDelegate` connection, response headers, `text/event-stream` validation, and HTTP 204/429 status codes.
+  - `MockParserDelegate.swift`: Records everything `SseEventParser` reports; shared by the parser tests.
+  - `InertURLProtocol.swift`: Accepts every request and never answers. Use it (`protocolClasses: [InertURLProtocol.self]`) in tests that call the delegate methods themselves: a real refused connection would race with them.
   - `MockURLProtocol.swift`: In-memory `URLProtocol` for deterministic, offline HTTP/SSE simulation without real socket servers.
   - `NitroSseTests.swift`: Tests state transitions, config parameter validation (`testReconnectStrategyValidation`, `testEventBufferMaxBufferSizeValidation`), header replacement, restarts, flushing, and error retries in Swift.
   - `NitroSseCoordinatorTests.swift`: Tests coordination between `SseEventBuffer`, `SseReconnectStrategy`, `SseNetworkMonitor`, and `SseLifecycleManager`.
-  - `NitroSseIntegrationTests.swift`: Live HTTP integration tests simulating socket streams against local test server.
   - `SseDeliveryGateTests.swift` & `NitroSseBackpressureTests.swift`: Same as on Android. They use a local TCP server, because `MockURLProtocol` cannot show whether reading pauses.
   - `MockSseDispatcher.swift`: Synchronous mock dispatcher to test async logic on main/test threads without thread leaks.
 - **Execution Command**:

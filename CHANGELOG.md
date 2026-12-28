@@ -10,21 +10,23 @@
 - **`autoParseJSON`**: Always parses payloads with `JSON.parse` on the JS thread across iOS, Android, and Web. `parsedData` defaults to `unknown`, supports any JSON root value (objects, arrays, primitives), and behaves identically on all platforms.
 - **Event types**: `SseEvent` is now a discriminated union on `type`, and events only include fields for their own type on every platform (no extra `undefined` keys on native). `message` events no longer include `statusCode`, and `error` events only include `statusCode` when an HTTP response was received (removing `-1` and iOS transport codes). Use `reason` instead of `statusCode === -1`—do not replace it with `statusCode === undefined`, which also matches network errors and timeouts (see README "Event types"). The `close` event is now `{ type: 'close' }`.
 - **Mock streaming removed**: Removed the `mock` option, `injectMockEvent()`, `SseMockConfig`, `SseMockEvent`, and `SseMockMode`. Passing `mock` throws `NitroSseValidationError`. Use a local SSE server instead (see README "Local test server").
-- **Named events**: `event: <name>` messages now go only to `<name>` listeners / `events[name]`, matching WHATWG `EventSource`. `message` listeners and `onMessage` receive only unnamed events and `event: message`. Set `namedEventDispatch: 'legacy'` to keep 3.x behavior (deprecated; removed in v5). In dev mode, unhandled event names log a warning once per name unless `onBatch` is set.
-- **Lifecycle listeners**: `open`, `error`, `close`, `heartbeat`, and `state` listeners (and their hook callbacks) no longer receive server events with those names, even in `'legacy'` mode. Those server events go to `message` listeners on the client and `events[name]` in the hook.
+- **Named events**: `event: <name>` messages now go only to `<name>` listeners / `events[name]`, matching WHATWG `EventSource`. `message` listeners and `onMessage` receive only unnamed events and `event: message`. In dev mode, unhandled event names log a warning once per name unless `onBatch` is set.
+- **Lifecycle listeners**: `open`, `error`, `close`, `heartbeat`, and `state` listeners (and their hook callbacks) no longer receive server events with those names. Those server events go to `message` listeners on the client and `events[name]` in the hook.
 - **Heartbeats**: `heartbeat` events are sent to JS only when a `heartbeat` listener or `onHeartbeat` is registered (including for `onBatch`).
 - **`stale` state removed**: Timeouts transition directly to `reconnecting`. Check `event.reason` (`'read_timeout'`, `'connect_timeout'`, etc.) instead.
 - **Reconnect backoff**: Backoff and `maxReconnectAttempts` now reset only after a session receives a message or stays open for `minStableConnectionMs` (default `10000`). Servers that open and close immediately are backed off using the server's `retry:` delay as the base (capped by `maxRetryIntervalMs`). Set `minStableConnectionMs: 0` for 3.x behavior.
 - **Redirects (iOS/Android)**: Unfollowed 3xx responses (such as `304`) now end in `failed` (`reason: 'invalid_response'`), matching Web instead of reconnecting forever.
 - **Auth limit (Web)**: Exhausting `maxAuthRetries` via `onBeforeRequest` failures now emits a single `error` event with `reason: 'auth_limit'`, matching iOS and Android.
 - **Unnamed events & IDs**: On iOS, unnamed events now use `event: undefined` (was `'message'`) and missing IDs use `id: undefined` (was `''`). Across all three platforms, events without an `id:` field carry the last seen ID, including across reconnects.
+- **`getStats()` after `dispose()`**: `getStats()` on a disposed client now throws `NitroSseDisposedError` instead of returning zeroed metrics. `useNitroSse().getStats()` still returns `undefined`.
 - **Exports**: Removed internal exports (`NitroSseClient`, `FetchSseDriver`, `validateConfig`, `sanitizeHeaders`, `warnInsecureCredentials`, `safeSerializeConfig`).
+- **Android minimum**: Requires API level 24 (Android 7.0). The fallback network monitor for API 23 is removed, so apps with `minSdkVersion` 23 must raise it.
 - **Peer dependency**: Now requires `react-native-nitro-modules >= 0.37.2`.
 
 ### Features
 
 - Added `reason` to `error` events, `reconnecting`/`failed` state events, the `useNitroSse` return value, and the second argument of `onStateChange`. A `reconnecting` state event repeats when its `reason` changes. `useNitroSse` reports client creation failures as `failed` with `reason: 'invalid_config'`.
-- Added `minStableConnectionMs` and `namedEventDispatch` options.
+- Added the `minStableConnectionMs` option.
 
 ### Fixed
 
@@ -37,6 +39,7 @@
 - **`getStats()` parity**: `disconnectReason` is `'server_error'` for every HTTP response that is not a valid stream (Web reported `'timeout'` for HTTP `408`; iOS and Android reported `'network_error'` for other 2xx and unfollowed 3xx). Errors the client raises itself (`invalid_config`, `interceptor_error`, `auth_limit` from `onBeforeRequest`, `max_reconnect_attempts`) now set `lastErrorTime` on iOS and Android too, set `lastErrorCode` to their `reason` on every platform, and leave `disconnectReason` unchanged.
 - **Memory while JS is busy (iOS/Android)**: Events waiting for a blocked JS thread no longer pile up without limit. Reading from the network pauses at about 16 MB of waiting events and resumes as JS catches up; no event is dropped. `maxBufferSize` alone did not prevent this, because it only flushes to JS sooner.
 - **Large bursts (Android)**: Delivery no longer slows down as unprocessed events pile up, such as when a server replays a long history. Queuing an event used to cost more the longer the queue was; events that arrive together now share one task.
+- **Negative `maxReconnectAttempts`**: A negative value other than `-1` is now treated as `-1` (infinite) on every platform. Android used to truncate values between `-1` and `0` to `0` (no reconnects).
 - **`start()` while reconnecting (iOS/Web)**: Retrying immediately now cancels a reconnect attempt that is already in flight instead of leaving its connection open.
 - **Strict ESM & Web bundling**: Built entry files work with strict ESM (Node, Webpack 5 `fullySpecified`), and `index.web.js` no longer imports `react-native` or `react-native-nitro-modules`—even when using `useNitroSse` alone.
 
