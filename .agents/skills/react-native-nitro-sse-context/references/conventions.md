@@ -16,7 +16,7 @@ The repository enforces responsibility boundaries:
 3. **`src/NitroSseClient.ts` (JS Business Layer)**:
    - Wraps the native `NitroSse` JSI object.
    - Manages Typed Event Listeners (`addEventListener`, `removeEventListener`).
-   - Validates options and strips the JS-only ones (`onBeforeRequest`, `onBatch`, `autoParseJSON`) in `toDriverConfig` before the config reaches a driver.
+   - Validates options and strips the JS-only ones (`onBeforeRequest`, `onBatch`, `autoParseJSON`) in `toDriverConfig` before the config reaches a driver. `credentials` stays: only the Web driver reads it (`SseDriverConfig`).
    - Runs `JSON.parse` for `autoParseJSON` (the only place message data is parsed) and dispatches events to listeners.
 4. **Native Layers (`ios/` & `android/`)**:
    - Handles socket connections (Native URLSessionDataDelegate / OkHttp `Call`).

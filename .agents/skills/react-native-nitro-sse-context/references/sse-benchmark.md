@@ -118,6 +118,7 @@ In the example app UI, trigger the benchmark suite.
 
 - Live progress logs to Metro console / adb logcat.
 - Detailed ASCII summary table prints to console upon completion.
+- Runs that end in an error or a timeout are left out of the averages and counted in `failedRuns`. If every run of a scenario failed, its result carries `failure` and its figures mean nothing.
 - JSON results are automatically written to:
   `example/benchmark-results/<ISO_TIMESTAMP>-v<VERSION>-<PLATFORM>.json`
 

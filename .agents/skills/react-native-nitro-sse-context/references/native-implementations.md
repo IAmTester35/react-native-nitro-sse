@@ -57,7 +57,7 @@ The Android implementation is built on plain **OkHttp** (`okhttp3.Call`, without
 4. **`SseEventBuffer.kt`**:
    - Accumulates native `SseEvent` items and flushes them in batches directly on `sseDispatcher`, with `onEvent` callbacks safely routed to the JS thread via Nitro's `CallInvoker`.
    - Validates `maxBufferSize` thresholds against invalid numbers (`NaN`, infinity, <= 0).
-   - `SseEventInbox.kt` hands events from OkHttp's thread to `sseDispatcher` with one posted task per batch. Do not post one task per event: Android's `MessageQueue` is a linked list, so each post gets slower as the backlog grows.
+   - `SseEventInbox.kt` hands events from OkHttp's thread to `sseDispatcher` with one posted task per batch. Do not post one task per event: Android's `MessageQueue` is a linked list, so each post gets slower as the backlog grows. Last event ID updates go through it too, and `lastProcessedId` changes only when the item is delivered; otherwise a dropped event would never be requested again.
    - `SseDeliveryGate.kt` limits the memory of events JS has not processed yet (see Backpressure in `architecture.md`); OkHttp's reader thread waits in `awaitCapacity()`.
 5. **`SseLifecycleManager.kt`**:
    - Uses Android Jetpack's `DefaultLifecycleObserver` registered with `ProcessLifecycleOwner.get().lifecycle` to observe `ON_STOP` (app background) and `ON_START` (app foreground).

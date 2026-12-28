@@ -39,6 +39,7 @@ To prevent race conditions and ensure thread-safe callback invocation, the libra
 - Initializes a dedicated `android.os.HandlerThread("NitroSseThread")`.
 - `AndroidSseDispatcher` wraps an `android.os.Handler` to dispatch all connection, teardown, logging, and event processing tasks onto this background looper thread.
 - Dispatched events to JS (`onEvent`) are routed via Nitro Modules' C++ `CallInvoker` directly from `SseDispatcher`, avoiding main UI thread blocking while ensuring thread safety.
+- `start()`, `stop()`, and `restart()` run on the JS thread, concurrently with the dispatcher. Every transition therefore changes `isRunning`, `connectionAttemptVersion`, and the state together under the instance monitor, **before** its events are sent, and the dispatcher gives up a transition whose attempt version is no longer current (`failAndStop`, `scheduleReconnect`).
 
 ---
 
@@ -87,7 +88,8 @@ To prevent race conditions caused by outdated async callbacks arriving after a c
    - Executes before every connection attempt (and auto-reconnect) to refresh expired tokens.
    - Protected by a timeout (`connectionTimeoutMs`) to prevent unhandled JS Promises from hanging native threads indefinitely.
    - On HTTP 401/403, triggers `onBeforeRequest` to refresh auth tokens up to `maxAuthRetries` (default: 3).
-7. **Failure Reasons (`SseFailureClassifier`)**: Every failure has an `SseEventReason`, chosen by the classifier for transport, HTTP and parser failures and by the coordinator for the rest (`interceptor_error`, `auth_limit` when `onBeforeRequest` failures exhaust `maxAuthRetries`, `invalid_config`, `max_reconnect_attempts`, `server_closed`). It is carried by the `error` event and by the `reconnecting` / `failed` `state` event that follows it. A clean server close reports `server_closed` on the `state` event only.
+   - Its context (`attempt`, `lastStatusCode`) is derived from the events in `NitroSseClient._trackRequestContext`, once for all platforms. This relies on drivers sending the events of a failure before they call the interceptor again.
+7. **Failure Reasons (`SseFailureClassifier`)**: Every failure has an `SseEventReason`, chosen by the classifier for transport, HTTP and parser failures and by the coordinator for the rest (`interceptor_error`, `auth_limit` when `onBeforeRequest` failures exhaust `maxAuthRetries`, `invalid_config`, `max_reconnect_attempts`, `server_closed`). It is carried by the `error` event and by the `reconnecting` / `failed` `state` event that follows it. A clean server close reports `server_closed` on the `state` event only. `reconnecting` is emitted for every scheduled retry, with `retryDelayMs` and `attempt`, and without them when `restart()` replaces a scheduled retry.
 
 ---
 
@@ -122,7 +124,7 @@ Enables live SSE stream monitoring in **React Native DevTools Network Inspector*
 
 The `NitroSseClient.ts` wrapper drives an `SseDriver` (`NativeDriver` around the JSI object, or `FetchSseDriver` on Web). `createNitroSse(options)` validates the options and configures the driver once; changing the URL or an option means `dispose()` and a new client. It provides:
 
-- **Typed Event Listeners (`addEventListener` / `removeEventListener`)**: Named server events (`event: <name>`) reach only `<name>` listeners; unnamed ones reach `message` listeners.
+- **Typed Event Listeners (`addEventListener` / `removeEventListener`)**: Named server events (`event: <name>`) reach only `<name>` listeners; unnamed ones reach `message` listeners. `addEventListener` returns a function that removes the listener and does nothing after `dispose()`.
 - **Reserved Lifecycle Names**: `open`, `error`, `close`, `heartbeat` and `state` listeners only receive lifecycle events. A server event using one of these names goes to `message` listeners (in `useNitroSse`: to `events[name]`).
 - **JSON Parsing (`autoParseJSON`)**: `JSON.parse` runs here, on the JS thread, before `onBatch` and the listeners see the batch. Native code and `FetchSseDriver` only pass the raw `data` string.
 - **Heartbeat Forwarding**: The client calls `setHeartbeatEventsEnabled` so that comments cross JSI only while a `heartbeat` listener is registered. Metrics and `readTimeoutMs` do not depend on it.

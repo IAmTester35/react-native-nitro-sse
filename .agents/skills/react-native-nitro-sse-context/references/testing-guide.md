@@ -32,7 +32,7 @@ Because the library interfaces directly with OS-level networking and hardware li
   - Verifies public API functions `createNitroSse()`, `getState()`, and `NitroSseClient.ts`.
   - Validates registration and removal of typed event listeners (`addEventListener` & `removeEventListener`).
   - Ensures lifecycle events reach only their own listeners, and named events only `<name>` listeners.
-  - Tests option validation, `autoParseJSON`, `onBatch`, `setHeaders` and heartbeat forwarding. `FetchSseDriver.test.ts` covers the Web driver, `useNitroSse.test.tsx` the hook.
+  - Tests option validation, `autoParseJSON`, `onBatch`, `setHeaders` and heartbeat forwarding. `FetchSseDriver.test.ts` covers the Web driver, `useNitroSse.test.tsx` the hook with a hand-written harness, and `useNitroSse.react.test.tsx` the hook in React Native's own renderer (effect order, StrictMode, state updates).
 - **Execution Command**:
   ```bash
   yarn test
