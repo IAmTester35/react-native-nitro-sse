@@ -127,6 +127,27 @@ final class NitroSseWireProtocolTests: XCTestCase {
         XCTAssertEqual(delegate.events.first?.data, "Xin chào ế 🚀")
     }
     
+    /// Swift joins ':' or ' ' and a following combining mark into one Character, but the protocol works on code points.
+    func testValuesStartingWithACombiningMark() {
+        let parser = SseEventParser()
+        let delegate = MockParserDelegate()
+        parser.delegate = delegate
+
+        let mark = "\u{0E35}" // Thai vowel sign, a common first token when text is streamed
+        let raw = "data:\(mark)a\n\ndata: \(mark)b\n\n:\(mark)c\n: \(mark)d\n"
+        parser.feed(data: raw.data(using: .utf8)!)
+
+        // Compared as scalars: String equality alone would not show an extra leading space clearly.
+        XCTAssertEqual(delegate.events.map { Array($0.data.unicodeScalars) }, [
+            Array("\(mark)a".unicodeScalars),
+            Array("\(mark)b".unicodeScalars)
+        ])
+        XCTAssertEqual(delegate.comments.map { Array($0.unicodeScalars) }, [
+            Array("\(mark)c".unicodeScalars),
+            Array("\(mark)d".unicodeScalars)
+        ])
+    }
+
     func testEmptyLinesWithoutDataAreIgnored() {
         let parser = SseEventParser()
         let delegate = MockParserDelegate()

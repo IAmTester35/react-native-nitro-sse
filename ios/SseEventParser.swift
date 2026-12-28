@@ -318,27 +318,32 @@ private extension SseEventParser {
         }
     }
 
+    /// The text after a ':', without the single leading space that the protocol allows.
+    func fieldValue(_ text: Substring.UnicodeScalarView) -> String {
+        return String(text.first == " " ? text.dropFirst() : text)
+    }
+
+    /// Works on Unicode scalars: Swift joins ':' or ' ' and a following combining mark into one Character, which
+    /// then equals neither.
     func processLine(_ line: String) {
         if line.isEmpty {
             handleEmptyLine()
             return
         }
 
-        if line.hasPrefix(":") {
+        let scalars = line.unicodeScalars
+        if scalars.first == ":" {
             // WHATWG SSE: Lines starting with ':' are comments (often used for keepalive/heartbeat).
             // Normalizes comment by removing only a single leading space per WHATWG SSE specification.
-            let rawComment = String(line.dropFirst())
-            let comment = rawComment.hasPrefix(" ") ? String(rawComment.dropFirst()) : rawComment
-            delegate?.parserDidReceiveComment(comment)
+            delegate?.parserDidReceiveComment(fieldValue(scalars.dropFirst()))
             return
         }
 
         let field: String
         let value: String
-        if let colon = line.firstIndex(of: ":") {
-            field = String(line[..<colon])
-            let rawValue = String(line[line.index(after: colon)...])
-            value = rawValue.hasPrefix(" ") ? String(rawValue.dropFirst()) : rawValue
+        if let colon = scalars.firstIndex(of: ":") {
+            field = String(scalars[..<colon])
+            value = fieldValue(scalars[scalars.index(after: colon)...])
         } else {
             field = line
             value = ""
