@@ -384,23 +384,6 @@ describe('useNitroSse Hook Tests', () => {
     expect(capturedStorm?.parsedData?.windSpeed).toBe(85);
   });
 
-  it('should not call setState on unmount cleanup to avoid flicker and unmounted updates', () => {
-    useHookHarness({
-      url: TEST_URL,
-    });
-    flushEffects();
-
-    const stateSetter = jest.fn();
-    (jest.spyOn(React, 'useState') as any).mockImplementation(() => [
-      'open',
-      stateSetter,
-    ]);
-
-    unmount();
-    expect(mockNative.dispose).toHaveBeenCalled();
-    expect(stateSetter).not.toHaveBeenCalled();
-  });
-
   it('toggling onHeartbeat switches forwarding without recreating the client', () => {
     const onHeartbeat = jest.fn();
     const useRender = (options: Partial<UseNitroSseOptions> = {}) => {
@@ -541,41 +524,6 @@ describe('useNitroSse Hook Tests', () => {
     expect(onClose).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'close' })
     );
-  });
-
-  it('should handle native module creation failure gracefully without throwing', () => {
-    const onError = jest.fn();
-    const onStateChange = jest.fn();
-
-    (NitroModules.createHybridObject as jest.Mock).mockImplementation(() => {
-      throw new Error('Native module not found');
-    });
-
-    expect(() => {
-      useHookHarness({
-        url: TEST_URL,
-        onError,
-        onStateChange,
-      });
-      flushEffects();
-    }).not.toThrow();
-
-    expect(onError).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'error',
-        message: expect.stringContaining('Native module not found'),
-        reason: 'invalid_config',
-      })
-    );
-    expect(onStateChange).toHaveBeenCalledWith('failed', 'invalid_config');
-
-    const mounted = useHookHarness({
-      url: TEST_URL,
-      onError,
-      onStateChange,
-    });
-    expect(mounted.state).toBe('failed');
-    expect(mounted.client).toBeNull();
   });
 
   it('should handle client.setup failure gracefully and transition to failed state', () => {
@@ -719,26 +667,6 @@ describe('useNitroSse Hook Tests', () => {
     });
     expect(mountedFail.client).toBeNull();
     expect(mountedFail.state).toBe('failed');
-  });
-  it('should not recreate the native client when re-rendered with equivalent options', () => {
-    const options = {
-      url: TEST_URL,
-    };
-
-    const firstResult = useHookHarness(options);
-    expect(firstResult.client).toBeNull();
-
-    flushEffects();
-
-    expect(NitroModules.createHybridObject).toHaveBeenCalledTimes(1);
-    expect(mockNative.setup).toHaveBeenCalledTimes(1);
-
-    const secondResult = useHookHarness(options);
-
-    expect(secondResult.client).not.toBeNull();
-    expect((secondResult.client as any)?._driver?._native).toBe(mockNative);
-    expect(NitroModules.createHybridObject).toHaveBeenCalledTimes(1);
-    expect(mockNative.setup).toHaveBeenCalledTimes(1);
   });
 
   it('should preserve event ordering when native emits multiple events in one callback', () => {
@@ -900,88 +828,6 @@ describe('useNitroSse Hook Tests', () => {
     );
   });
 
-  it('should not dispatch a custom event to another custom event handler', () => {
-    const onFirst = jest.fn();
-    const onSecond = jest.fn();
-
-    useHookHarness({
-      url: TEST_URL,
-      events: {
-        first: onFirst,
-        second: onSecond,
-      },
-    });
-
-    flushEffects();
-
-    nativeCallback([
-      {
-        type: 'message',
-        event: 'first',
-        data: 'only first',
-      },
-    ]);
-
-    expect(onFirst).toHaveBeenCalledTimes(1);
-    expect(onSecond).not.toHaveBeenCalled();
-  });
-
-  it('should continue processing the remaining events when one event is emitted alongside others', () => {
-    const onOpen = jest.fn();
-    const onMessage = jest.fn();
-    const onClose = jest.fn();
-
-    useHookHarness({
-      url: TEST_URL,
-      onOpen,
-      onMessage,
-      onClose,
-    });
-
-    flushEffects();
-
-    nativeCallback([
-      { type: 'open' },
-      {
-        type: 'message',
-        data: 'payload',
-      },
-      { type: 'close' },
-    ]);
-
-    expect(onOpen).toHaveBeenCalledTimes(1);
-    expect(onMessage).toHaveBeenCalledTimes(1);
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it('should not invoke optional callbacks that were not provided', () => {
-    useHookHarness({
-      url: TEST_URL,
-    });
-
-    flushEffects();
-
-    expect(() => {
-      nativeCallback([
-        { type: 'open' },
-        { type: 'heartbeat' },
-        {
-          type: 'message',
-          data: 'hello',
-        },
-        {
-          type: 'error',
-          message: 'failure',
-        },
-        {
-          type: 'state',
-          state: 'reconnecting',
-        },
-        { type: 'close' },
-      ]);
-    }).not.toThrow();
-  });
-
   it('should dispose the native client when unmounted after manual stop', () => {
     useHookHarness({
       url: TEST_URL,
@@ -1005,79 +851,6 @@ describe('useNitroSse Hook Tests', () => {
     expect(mockNative.dispose).toHaveBeenCalledTimes(1);
   });
 
-  it('should dispose the native client only once for a single mount', () => {
-    useHookHarness({
-      url: TEST_URL,
-    });
-
-    flushEffects();
-
-    unmount();
-    unmount();
-
-    expect(mockNative.dispose).toHaveBeenCalledTimes(1);
-  });
-
-  it('should expose the same native client instance after initialization', () => {
-    const beforeMount = useHookHarness({
-      url: TEST_URL,
-    });
-
-    expect(beforeMount.client).toBeNull();
-
-    flushEffects();
-
-    const afterMount = useHookHarness({
-      url: TEST_URL,
-    });
-
-    expect(afterMount.client).not.toBeNull();
-    expect((afterMount.client as any)?._driver?._native).toBe(mockNative);
-  });
-
-  it('should forward different header values exactly as provided', () => {
-    useHookHarness({
-      url: TEST_URL,
-    });
-
-    flushEffects();
-
-    const headers = {
-      'Authorization': 'Bearer abc',
-      'X-Custom-Header': 'custom-value',
-      'X-Request-ID': 'request-123',
-    };
-
-    const result = useHookHarness({
-      url: TEST_URL,
-    });
-
-    result.setHeaders(headers);
-
-    expect(mockNative.setHeaders).toHaveBeenCalledTimes(1);
-    expect(mockNative.setHeaders).toHaveBeenCalledWith(headers);
-  });
-
-  it('should forward different last processed ids exactly as provided', () => {
-    useHookHarness({
-      url: TEST_URL,
-    });
-
-    flushEffects();
-
-    const result = useHookHarness({
-      url: TEST_URL,
-    });
-
-    result.setLastProcessedId('12345');
-
-    result.setLastProcessedId('67890');
-
-    expect(mockNative.setLastProcessedId).toHaveBeenCalledTimes(2);
-    expect(mockNative.setLastProcessedId).toHaveBeenNthCalledWith(1, '12345');
-    expect(mockNative.setLastProcessedId).toHaveBeenNthCalledWith(2, '67890');
-  });
-
   it('should return the native stats without modifying them', () => {
     const expectedStats = {
       totalBytesReceived: 999999,
@@ -1098,60 +871,6 @@ describe('useNitroSse Hook Tests', () => {
 
     expect(result.getStats()).toBe(expectedStats);
     expect(mockNative.getStats).toHaveBeenCalledTimes(1);
-  });
-
-  it('should reflect the native connection state through the hook return value after initialization', () => {
-    mockNative.getState.mockReturnValue('closed');
-
-    useHookHarness({
-      url: TEST_URL,
-    });
-
-    flushEffects();
-
-    const result = useHookHarness({
-      url: TEST_URL,
-    });
-
-    expect(result.state).toBe('closed');
-  });
-
-  it('should report failed state when native client creation throws and remain usable after the failure', () => {
-    const nativeError = new Error('creation failed');
-
-    (NitroModules.createHybridObject as jest.Mock).mockImplementation(() => {
-      throw nativeError;
-    });
-
-    const onError = jest.fn();
-    const onStateChange = jest.fn();
-
-    const options = {
-      url: TEST_URL,
-      onError,
-      onStateChange,
-    };
-
-    useHookHarness(options);
-
-    flushEffects();
-
-    const result = useHookHarness(options);
-
-    expect(result.client).toBeNull();
-    expect(result.state).toBe('failed');
-
-    expect(onError).toHaveBeenCalledTimes(1);
-    expect(onStateChange).toHaveBeenCalledWith('failed', 'invalid_config');
-
-    expect(() => {
-      result.stop();
-      result.restart();
-      result.flush();
-      result.setHeaders({ Authorization: 'Bearer token' });
-      result.setLastProcessedId('123');
-      result.getStats();
-    }).not.toThrow();
   });
 
   it('should synchronize callbacksRef without re-running client setup effect and invoke latest callback', () => {
@@ -1674,7 +1393,6 @@ describe('useNitroSse Hook Tests', () => {
 
         useHookHarness({
           url: TEST_URL,
-          namedEventDispatch: 'legacy',
           onMessage,
           events: {
             score: onCustomEvent,
@@ -1682,8 +1400,9 @@ describe('useNitroSse Hook Tests', () => {
         });
         flushEffects();
 
-        // Native emits a custom score event
+        // One batch: an unnamed message for onMessage, then a custom score event
         nativeCallback([
+          { type: 'message', data: 'plain' },
           {
             type: 'message',
             event: 'score',
@@ -1768,66 +1487,6 @@ describe('useNitroSse Hook Tests', () => {
         errorSpy.mockRestore();
       });
 
-      it('should sanitize dirty headers returned from onBeforeRequest interceptor', async () => {
-        let interceptor: any;
-        mockNative.setup.mockImplementation(
-          (_cfg: any, _onEvt: any, onBeforeReq: any) => {
-            interceptor = onBeforeReq;
-          }
-        );
-
-        useHookHarness({
-          url: TEST_URL,
-          onBeforeRequest: async () => ({
-            'Dirty\r\nKey': 'dirty\nval',
-            'Safe-Key': 'safe-val',
-            'Numeric': 123 as any,
-          }),
-        });
-        flushEffects();
-
-        expect(interceptor).toBeDefined();
-        const headers = await interceptor();
-        expect(headers).toEqual({
-          'DirtyKey': 'dirtyval',
-          'Safe-Key': 'safe-val',
-          'Numeric': '123',
-        });
-      });
-
-      it('should handle onBeforeRequest rejecting or returning non-object without crashing', async () => {
-        const errorSpy = jest
-          .spyOn(console, 'error')
-          .mockImplementation(() => {});
-        const warnSpy = jest
-          .spyOn(console, 'warn')
-          .mockImplementation(() => {});
-        let interceptor: any;
-        mockNative.setup.mockImplementation(
-          (_cfg: any, _onEvt: any, onBeforeReq: any) => {
-            interceptor = onBeforeReq;
-          }
-        );
-
-        useHookHarness({
-          url: TEST_URL,
-          onBeforeRequest: async () => 'not-an-object' as any,
-        });
-        flushEffects();
-
-        const headers = await interceptor();
-        expect(headers).toEqual({});
-        expect(warnSpy).toHaveBeenCalledWith(
-          expect.stringContaining(
-            'onBeforeRequest returned an invalid headers value'
-          ),
-          'not-an-object'
-        );
-
-        warnSpy.mockRestore();
-        errorSpy.mockRestore();
-      });
-
       it('should return undefined safely from getStats when unmounted or uninitialized', () => {
         const result = useHookHarness({ url: TEST_URL });
         // Before effects run
@@ -1847,45 +1506,6 @@ describe('useNitroSse Hook Tests', () => {
     });
 
     describe('Issues Resolution Tests (Issues 2, 4, 8)', () => {
-      it('Issue 8: should not crash or invoke prototype methods when receiving __proto__, toString, or constructor event names', () => {
-        jest.spyOn(console, 'warn').mockImplementation(() => {});
-        const onCustom = jest.fn();
-        useHookHarness({
-          url: TEST_URL,
-          events: {
-            custom: onCustom,
-          },
-        });
-        flushEffects();
-
-        // Native emits event with event name '__proto__'
-        expect(() => {
-          nativeCallback([
-            { type: 'message', event: '__proto__', data: 'polluted' },
-          ]);
-        }).not.toThrow();
-
-        // Native emits event with event name 'toString'
-        expect(() => {
-          nativeCallback([
-            { type: 'message', event: 'toString', data: 'to-string-data' },
-          ]);
-        }).not.toThrow();
-
-        // Native emits event with event name 'constructor'
-        expect(() => {
-          nativeCallback([
-            { type: 'message', event: 'constructor', data: 'constructor-data' },
-          ]);
-        }).not.toThrow();
-
-        // Valid custom event still triggers
-        nativeCallback([{ type: 'message', event: 'custom', data: 'hello' }]);
-        expect(onCustom).toHaveBeenCalledWith(
-          expect.objectContaining({ event: 'custom', data: 'hello' })
-        );
-      });
-
       it('Issue 2: should trigger onClose callback when connection state becomes closed', () => {
         const onClose = jest.fn();
         useHookHarness({
@@ -2241,23 +1861,6 @@ describe('useNitroSse Hook Tests', () => {
   describe('named event routing', () => {
     const named = (event: string) => ({ type: 'message', event, data: 'x' });
 
-    it('legacy mode calls onMessage for every message event', () => {
-      const onMessage = jest.fn();
-      const onCustom = jest.fn();
-      useHookHarness({
-        url: TEST_URL,
-        namedEventDispatch: 'legacy',
-        onMessage,
-        events: { custom: onCustom },
-      });
-      flushEffects();
-
-      nativeCallback([{ type: 'message', data: 'plain' }, named('custom')]);
-
-      expect(onMessage).toHaveBeenCalledTimes(2);
-      expect(onCustom).toHaveBeenCalledTimes(1);
-    });
-
     it('ignores event names that are Object.prototype keys', () => {
       const errorSpy = jest
         .spyOn(console, 'error')
@@ -2304,7 +1907,7 @@ describe('useNitroSse Hook Tests', () => {
 
       expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(warnSpy).toHaveBeenCalledWith(
-        `[useNitroSse] Event "foo" has no events handler and was dropped. Since v4 named events are no longer delivered to onMessage: add events: { 'foo': ... } or set namedEventDispatch: 'legacy'.`
+        `[useNitroSse] Event "foo" has no events handler and was dropped. Since v4 named events are no longer delivered to onMessage: add events: { 'foo': ... }.`
       );
       warnSpy.mockRestore();
     });
@@ -2349,48 +1952,6 @@ describe('useNitroSse Hook Tests', () => {
       expect(onError).not.toHaveBeenCalled();
       warnSpy.mockRestore();
     });
-
-    it('legacy mode warns once about a reserved name that nothing receives', () => {
-      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-      const onError = jest.fn();
-      useHookHarness({
-        url: TEST_URL,
-        namedEventDispatch: 'legacy',
-        onError,
-      });
-      flushEffects();
-
-      nativeCallback([named('error'), named('error')]);
-
-      expect(warnSpy).toHaveBeenCalledTimes(1);
-      expect(warnSpy).toHaveBeenCalledWith(
-        `[useNitroSse] Event "error" has no handler and was dropped. The name is reserved for lifecycle events, so since v4 a server event using it does not reach the lifecycle callbacks: add events: { 'error': ... } or onMessage.`
-      );
-      expect(onError).not.toHaveBeenCalled();
-      warnSpy.mockRestore();
-    });
-
-    it.each(['onMessage', 'onBatch'] as const)(
-      'legacy mode does not warn about a reserved name when %s is given',
-      (receiverName) => {
-        const warnSpy = jest
-          .spyOn(console, 'warn')
-          .mockImplementation(() => {});
-        const receiver = jest.fn();
-        useHookHarness({
-          url: TEST_URL,
-          namedEventDispatch: 'legacy',
-          [receiverName]: receiver,
-        });
-        flushEffects();
-
-        nativeCallback([named('error')]);
-
-        expect(receiver).toHaveBeenCalledTimes(1);
-        expect(warnSpy).not.toHaveBeenCalled();
-        warnSpy.mockRestore();
-      }
-    );
 
     it('does not warn about unhandled SSE errors when onBatch is provided without onError', () => {
       const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});

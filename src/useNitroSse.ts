@@ -50,10 +50,7 @@ export interface UseNitroSseOptions<
   events?: {
     [K in keyof TEvents]?: (event: SseMessageEvent<TEvents[K]>) => void;
   };
-  /**
-   * Handler for unnamed events and `event: message`. With `namedEventDispatch: 'legacy'` it also
-   * receives named events.
-   */
+  /** Handler for unnamed events and `event: message`. */
   onMessage?: (event: SseMessageEvent<TMessage>) => void;
   /** Handler for transport or connection errors */
   onError?: (event: SseErrorEvent) => void;
@@ -351,17 +348,14 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
   const routeMessage = useCallback(
     (e: SseMessageEvent) => {
       const name = toListenerName(e.event);
-      const isDefault = isDefaultEventName(name);
-      const isLegacy = restConfigRef.current.namedEventDispatch === 'legacy';
-
-      if (isDefault || isLegacy) {
+      if (isDefaultEventName(name)) {
         try {
           callbacksRef.current.onMessage?.(e as SseMessageEvent<TMessage>);
         } catch (err) {
           logError('[useNitroSse] Unhandled error in onMessage callback:', err);
         }
+        return;
       }
-      if (isDefault) return;
 
       try {
         const customEvents = callbacksRef.current.events;
@@ -386,19 +380,10 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
         ) {
           return;
         }
-        if (!isLegacy && !callbacksRef.current.onBatch) {
+        if (!callbacksRef.current.onBatch) {
           getDroppedEventWarner().warn(
             name,
-            `[useNitroSse] Event "${name}" has no events handler and was dropped. Since v4 named events are no longer delivered to onMessage: add events: { '${name}': ... } or set namedEventDispatch: 'legacy'.`
-          );
-        } else if (
-          LIFECYCLE_NAMES.has(name) &&
-          !callbacksRef.current.onMessage &&
-          !callbacksRef.current.onBatch
-        ) {
-          getDroppedEventWarner().warn(
-            name,
-            `[useNitroSse] Event "${name}" has no handler and was dropped. The name is reserved for lifecycle events, so since v4 a server event using it does not reach the lifecycle callbacks: add events: { '${name}': ... } or onMessage.`
+            `[useNitroSse] Event "${name}" has no events handler and was dropped. Since v4 named events are no longer delivered to onMessage: add events: { '${name}': ... }.`
           );
         }
       } catch (err) {

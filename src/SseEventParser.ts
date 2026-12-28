@@ -48,23 +48,6 @@ export class SseEventParser {
   }
 
   /**
-   * Resets parser state for reconnection.
-   */
-  reset(initialLastEventId?: string): void {
-    this._pendingFragments.length = 0;
-    this._pendingLength = 0;
-    this._dataBuffer = '';
-    this._hasData = false;
-    this._eventType = undefined;
-    this._lastEventId = initialLastEventId;
-    this._lastEventIdBuffer = initialLastEventId;
-    this._idUpdatedInCurrentEvent = false;
-    this._isAtStreamStart = true;
-    this._skipLeadingLf = false;
-    this._aborted = false;
-  }
-
-  /**
    * Signals end of stream (EOF).
    * Per WHATWG SSE specification:
    * "Once the end of the file is reached, any pending data must be discarded.

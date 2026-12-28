@@ -5,12 +5,6 @@ import type { SseConfig, SseEvent, SseState, SseStats } from './SseInterface';
  * Internal execution strategy driving the SSE lifecycle.
  */
 export interface SseDriver {
-  /** Registers the sink for events produced by this driver; called once by the client before any other call. */
-  setDispatchEvents(dispatch: (events: SseEvent[]) => void): void;
-  setup(
-    config: SseConfig,
-    onBeforeRequest?: () => Promise<Record<string, string>>
-  ): void;
   start(): void;
   stop(): void;
   restart(): void;
@@ -24,6 +18,16 @@ export interface SseDriver {
   setLastProcessedId(id: string): void;
   dispose(): void;
 }
+
+/**
+ * Creates a configured, idle driver that hands its events to `dispatchEvents`.
+ * `config` must already be normalized by `validateConfig`.
+ */
+export type SseDriverFactory = (
+  config: SseConfig,
+  dispatchEvents: (events: SseEvent[]) => void,
+  onBeforeRequest?: () => Promise<Record<string, string>>
+) => SseDriver;
 
 /** Every field of the wire struct except `type`; the compiler rejects a missing or unknown key. */
 const WIRE_FIELDS = Object.keys({
@@ -59,26 +63,21 @@ function toSseEvent(wire: WireSseEvent): SseEvent {
  * Driver delegating all operations to the native JSI NitroSse module.
  */
 export class NativeDriver implements SseDriver {
-  private _dispatchEvents: (events: SseEvent[]) => void = () => {};
   private _isDisposed = false;
 
-  constructor(private _native: NitroSse) {}
-
-  setDispatchEvents(dispatch: (events: SseEvent[]) => void): void {
-    this._dispatchEvents = dispatch;
-  }
-
-  setup(
+  constructor(
+    private _native: NitroSse,
     config: SseConfig,
+    dispatchEvents: (events: SseEvent[]) => void,
     onBeforeRequest?: () => Promise<Record<string, string>>
-  ): void {
+  ) {
     const onEvent = (events: WireSseEvent[]): void => {
       const converted = new Array<SseEvent>(events.length);
       for (let i = 0; i < events.length; i++) {
         converted[i] = toSseEvent(events[i]!);
       }
       try {
-        this._dispatchEvents(converted);
+        dispatchEvents(converted);
       } finally {
         // A disposed HybridObject throws on every call, and a listener may have disposed it
         if (!this._isDisposed) this._native.acknowledgeBatch();

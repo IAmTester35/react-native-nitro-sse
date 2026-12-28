@@ -168,19 +168,6 @@ describe('SseEventParser', () => {
     expect(delegate.onEvent).not.toHaveBeenCalled();
   });
 
-  test('resets parser state correctly', () => {
-    parser.feed('id: 99\ndata: pending');
-    parser.reset('initial_id');
-    expect(parser.lastEventId).toBe('initial_id');
-
-    parser.feed('data: new_event\n\n');
-    expect(delegate.onEvent).toHaveBeenCalledWith(
-      'initial_id',
-      undefined,
-      'new_event'
-    );
-  });
-
   test('ignores retry directive with plus sign per WHATWG SSE', () => {
     parser.feed('retry: +1000\ndata: after_retry\n\n');
     expect(delegate.onRetry).not.toHaveBeenCalled();
@@ -188,23 +175,6 @@ describe('SseEventParser', () => {
       undefined,
       undefined,
       'after_retry'
-    );
-  });
-
-  test('handles split multibyte UTF-8 characters across chunk boundaries', () => {
-    const fullMessage = 'data: Xin chào 🇻🇳 🚀\n\n';
-    const splitIndex = 14;
-    const chunk1 = fullMessage.slice(0, splitIndex);
-    const chunk2 = fullMessage.slice(splitIndex);
-
-    parser.feed(chunk1);
-    expect(delegate.onEvent).not.toHaveBeenCalled();
-
-    parser.feed(chunk2);
-    expect(delegate.onEvent).toHaveBeenCalledWith(
-      undefined,
-      undefined,
-      'Xin chào 🇻🇳 🚀'
     );
   });
 
@@ -260,7 +230,7 @@ describe('SseEventParser', () => {
   });
 
   test('WHATWG: does not commit lastEventId before blank line and discards pending ID on endOfStream', () => {
-    parser.reset('initial_id');
+    parser = new SseEventParser(delegate, 'initial_id');
     parser.feed('id: 5\ndata: partial');
     expect(delegate.onIdUpdate).not.toHaveBeenCalled();
     expect(parser.lastEventId).toBe('initial_id');

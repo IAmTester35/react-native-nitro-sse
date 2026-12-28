@@ -5,11 +5,10 @@ import type { SseClient, SseClientOptions } from './SseInterface';
 /**
  * Creates and configures an SSE client for Web using WHATWG fetch() and ReadableStream. Does not start it.
  *
- * @param options Connection config and JS-only options (`onBeforeRequest`, `onBatch`, `autoParseJSON`,
- *   `namedEventDispatch`).
+ * @param options Connection config and JS-only options (`onBeforeRequest`, `onBatch`, `autoParseJSON`).
  * @returns An SseClient instance backed by FetchSseDriver.
  * @throws {NitroSseValidationError} If `options` are invalid.
  */
 export function createNitroSse(options: SseClientOptions): SseClient {
-  return new NitroSseClient(new FetchSseDriver(), options);
+  return new NitroSseClient((...args) => new FetchSseDriver(...args), options);
 }

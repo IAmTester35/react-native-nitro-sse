@@ -175,8 +175,6 @@ export interface SseClientOptions extends SseConfig {
    *  array, string, number, boolean, null). `parsedData` is `undefined` when `data` is not valid JSON.
    *  @default false */
   autoParseJSON?: boolean;
-  /** How `event: <name>` messages reach listeners. `'whatwg'`: only `<name>` listeners. `'legacy'`: `message` and `<name>` listeners, as in v3, except that the reserved lifecycle names (`open`, `error`, `close`, `heartbeat`, `state`) go to `message` listeners only. `'legacy'` is deprecated and will be removed in v5. @default 'whatwg' */
-  namedEventDispatch?: 'legacy' | 'whatwg';
 }
 
 /** A server event, delivered to `message` or `<name>` listeners. */
@@ -193,9 +191,9 @@ export interface SseMessageEvent<TData = unknown> {
   id?: string;
   /**
    * The server's event name (`event: <name>`); `undefined` for unnamed events on every platform.
-   * A named event is delivered to listeners registered for this name, not to 'message' listeners
-   * (see `SseClientOptions.namedEventDispatch`). The names 'open', 'error', 'close', 'heartbeat' and
-   * 'state' are reserved for lifecycle events, so server events using them go to 'message' listeners.
+   * A named event is delivered to listeners registered for this name, not to 'message' listeners.
+   * The names 'open', 'error', 'close', 'heartbeat' and 'state' are reserved for lifecycle events, so
+   * server events using them go to 'message' listeners.
    */
   event?: string;
 }
@@ -418,7 +416,10 @@ export interface SseClient {
   restart(): void;
   /** Force flush buffered events to JS. */
   flush(): void;
-  /** Get stats. */
+  /**
+   * Returns connection metrics.
+   * @throws {NitroSseDisposedError} after `dispose()`.
+   */
   getStats(): SseStats;
   /**
    * Replaces the static request headers; applies from the next connection attempt. Headers returned

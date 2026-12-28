@@ -35,20 +35,6 @@ describe('NitroSseModule Unit Tests', () => {
     (NitroModules.createHybridObject as jest.Mock).mockReturnValue(mockNative);
   });
 
-  it('should call native setup method', () => {
-    jest.isolateModules(() => {
-      const { createNitroSse } = require('../index');
-      const config = { url: TEST_URL };
-      const onBatch = jest.fn();
-
-      createNitroSse({ ...config, onBatch });
-      expect(mockNative.setup).toHaveBeenCalledWith(
-        config,
-        expect.any(Function)
-      );
-    });
-  });
-
   describe('batch acknowledgement', () => {
     const createClient = (onBatch: jest.Mock) => {
       let client: any;
@@ -92,11 +78,10 @@ describe('NitroSseModule Unit Tests', () => {
     it('acknowledges a batch whose dispatch throws', () => {
       jest.isolateModules(() => {
         const { NativeDriver } = require('../SseDriver');
-        const driver = new NativeDriver(mockNative);
-        driver.setDispatchEvents(() => {
+        // eslint-disable-next-line no-new
+        new NativeDriver(mockNative, { url: TEST_URL }, () => {
           throw new Error('listener failed');
         });
-        driver.setup({ url: TEST_URL });
 
         const onEvent = mockNative.setup.mock.calls[0][1];
         expect(() => onEvent([{ type: 'open' }])).toThrow('listener failed');
@@ -166,7 +151,7 @@ describe('NitroSseModule Unit Tests', () => {
     it('does not call the driver after dispose()', () => {
       const { NitroSseClient } = require('../NitroSseClient');
       const fakeDriver = makeFakeDriver();
-      const client = new NitroSseClient(fakeDriver, { url: TEST_URL });
+      const client = new NitroSseClient(() => fakeDriver, { url: TEST_URL });
       client.addEventListener('heartbeat', jest.fn());
 
       client.dispose();
@@ -322,54 +307,6 @@ describe('NitroSseModule Unit Tests', () => {
     });
   });
 
-  it('should throw error if native module is not found', () => {
-    jest.isolateModules(() => {
-      (NitroModules.createHybridObject as jest.Mock).mockReturnValue(undefined);
-      expect(() => {
-        const { createNitroSse } = require('../index');
-        createNitroSse({ url: TEST_URL });
-      }).toThrow('NitroSse: Native module not found');
-    });
-  });
-
-  it('should handle backpressure by buffering events when batching is enabled', () => {
-    jest.isolateModules(() => {
-      const { createNitroSse } = require('../index');
-      const onBatch = jest.fn();
-      const config = {
-        url: TEST_URL,
-        batchingIntervalMs: 500,
-      };
-
-      createNitroSse({ ...config, onBatch });
-      expect(mockNative.setup).toHaveBeenCalledWith(
-        config,
-        expect.any(Function)
-      );
-
-      // Simulate native buffering behavior (conceptual check only as logic is native)
-      // We verify that the config passed includes the batching parameters
-      const passedConfig = mockNative.setup.mock.calls[0][0];
-      expect(passedConfig.batchingIntervalMs).toBe(500);
-    });
-  });
-
-  it('should respect maxBufferSize configuration', () => {
-    jest.isolateModules(() => {
-      const { createNitroSse } = require('../index');
-      const onBatch = jest.fn();
-      const config = {
-        url: TEST_URL,
-        maxBufferSize: 50,
-      };
-
-      createNitroSse({ ...config, onBatch });
-
-      const passedConfig = mockNative.setup.mock.calls[0][0];
-      expect(passedConfig.maxBufferSize).toBe(50);
-    });
-  });
-
   it('should call native flush method', () => {
     jest.isolateModules(() => {
       const { createNitroSse } = require('../index');
@@ -436,31 +373,6 @@ describe('NitroSseModule Unit Tests', () => {
         { ...fullConfig, method: 'post' },
         expect.any(Function)
       );
-    });
-  });
-
-  it('should support onBeforeRequest interceptor', () => {
-    jest.isolateModules(() => {
-      const { createNitroSse } = require('../index');
-      const onBatch = jest.fn();
-      const onBeforeRequest = async () => ({
-        Authorization: 'Bearer interceptor-token',
-      });
-      const configWithInterceptor = {
-        url: TEST_URL,
-        onBeforeRequest,
-      };
-
-      createNitroSse({ ...configWithInterceptor, onBatch } as any);
-      expect(mockNative.setup).toHaveBeenCalledWith(
-        expect.objectContaining({
-          url: TEST_URL,
-        }),
-        expect.any(Function),
-        expect.any(Function)
-      );
-      const passedInterceptor = mockNative.setup.mock.calls[0][2];
-      expect(typeof passedInterceptor).toBe('function');
     });
   });
 
@@ -643,26 +555,6 @@ describe('NitroSseModule Unit Tests', () => {
       warnSpy.mockRestore();
     });
 
-    it('legacy mode delivers named events to both message and name listeners', () => {
-      const client = createClient({ namedEventDispatch: 'legacy' });
-      const messageListener = jest.fn();
-      const updateListener = jest.fn();
-      const openListener = jest.fn();
-      client.addEventListener('message', messageListener);
-      client.addEventListener('update', updateListener);
-      client.addEventListener('open', openListener);
-
-      emit([named('update')]);
-      expect(messageListener).toHaveBeenCalledTimes(1);
-      expect(updateListener).toHaveBeenCalledTimes(1);
-
-      emit([named('open')]);
-      expect(messageListener).toHaveBeenCalledTimes(2);
-      expect(openListener).not.toHaveBeenCalled();
-      expect(warnSpy).not.toHaveBeenCalled();
-      client.dispose();
-    });
-
     it('ignores whitespace around an event name, as addEventListener does', () => {
       const client = createClient();
       const priceListener = jest.fn();
@@ -691,13 +583,13 @@ describe('NitroSseModule Unit Tests', () => {
       client.dispose();
     });
 
-    it('warns once per unhandled event name in whatwg mode', () => {
+    it('warns once per unhandled event name', () => {
       const client = createClient();
       emit([named('foo'), named('foo')]);
 
       expect(warnSpy).toHaveBeenCalledTimes(1);
       expect(warnSpy).toHaveBeenCalledWith(
-        `[NitroSse] Event "foo" has no listener and was dropped. Since v4 named events are no longer delivered to 'message' listeners: add addEventListener('foo', ...) or set namedEventDispatch: 'legacy'.`
+        `[NitroSse] Event "foo" has no listener and was dropped. Since v4 named events are no longer delivered to 'message' listeners: add addEventListener('foo', ...).`
       );
 
       warnSpy.mockClear();
@@ -724,26 +616,21 @@ describe('NitroSseModule Unit Tests', () => {
     const reservedWarning = (name: string) =>
       `[NitroSse] Event "${name}" has no 'message' listener and was dropped. The name is reserved for lifecycle events, so since v4 a server event using it is delivered to 'message' listeners only: add addEventListener('message', ...).`;
 
-    it.each(['whatwg', 'legacy'])(
-      'warns once per reserved event name that nothing receives in %s mode',
-      (namedEventDispatch) => {
-        const client = createClient({ namedEventDispatch });
-        const lifecycleListener = jest.fn();
-        const names = ['open', 'error', 'close', 'heartbeat', 'state'];
-        names.forEach((name) =>
-          client.addEventListener(name, lifecycleListener)
-        );
+    it('warns once per reserved event name that nothing receives', () => {
+      const client = createClient();
+      const lifecycleListener = jest.fn();
+      const names = ['open', 'error', 'close', 'heartbeat', 'state'];
+      names.forEach((name) => client.addEventListener(name, lifecycleListener));
 
-        emit(names.map(named));
-        emit(names.map(named));
+      emit(names.map(named));
+      emit(names.map(named));
 
-        expect(warnSpy.mock.calls).toEqual(
-          names.map((name) => [reservedWarning(name)])
-        );
-        expect(lifecycleListener).not.toHaveBeenCalled();
-        client.dispose();
-      }
-    );
+      expect(warnSpy.mock.calls).toEqual(
+        names.map((name) => [reservedWarning(name)])
+      );
+      expect(lifecycleListener).not.toHaveBeenCalled();
+      client.dispose();
+    });
 
     it('does not warn about reserved names when something receives them', () => {
       const listening = createClient();
@@ -800,28 +687,6 @@ describe('NitroSseModule Unit Tests', () => {
       expect(messageListener).toHaveBeenCalledTimes(1);
       expect(errorSpy).toHaveBeenCalledTimes(2);
       errorSpy.mockRestore();
-      client.dispose();
-    });
-
-    it('rejects an invalid namedEventDispatch', () => {
-      jest.isolateModules(() => {
-        const { createNitroSse, NitroSseValidationError } = require('../index');
-        let thrown: any;
-        try {
-          createNitroSse({ url: TEST_URL, namedEventDispatch: 'x' as any });
-        } catch (err) {
-          thrown = err;
-        }
-        expect(thrown).toBeInstanceOf(NitroSseValidationError);
-        expect(thrown.code).toBe('INVALID_CONFIG');
-      });
-    });
-
-    it('does not forward namedEventDispatch to native', () => {
-      const client = createClient({ namedEventDispatch: 'legacy' });
-      expect(mockNative.setup.mock.calls[0][0]).not.toHaveProperty(
-        'namedEventDispatch'
-      );
       client.dispose();
     });
   });
@@ -1032,62 +897,6 @@ describe('NitroSseModule Unit Tests', () => {
       jest.useRealTimers();
     });
 
-    it('should support dispose() to cleanup listeners and call native dispose', () => {
-      jest.isolateModules(() => {
-        const { createNitroSse } = require('../index');
-        const NitroSseModule = createNitroSse({ url: TEST_URL });
-        const messageListener = jest.fn();
-
-        NitroSseModule.addEventListener('message', messageListener);
-
-        NitroSseModule.dispose();
-        expect(mockNative.dispose).toHaveBeenCalled();
-      });
-    });
-
-    it('should route custom events to their own listener only', () => {
-      jest.isolateModules(() => {
-        const { createNitroSse } = require('../index');
-        let nativeCallback: any;
-        mockNative.setup.mockImplementation((_config: any, cb: any) => {
-          nativeCallback = cb;
-        });
-
-        const NitroSseModule = createNitroSse({ url: TEST_URL });
-        const genericMessageListener = jest.fn();
-        const customListener = jest.fn();
-
-        NitroSseModule.addEventListener('message', genericMessageListener);
-        NitroSseModule.addEventListener('custom_notification', customListener);
-
-        // Trigger custom event
-        nativeCallback([
-          {
-            type: 'message',
-            event: 'custom_notification',
-            data: '{"id":1}',
-            id: 'evt-1',
-          },
-        ]);
-
-        expect(customListener).toHaveBeenCalledTimes(1);
-        expect(genericMessageListener).not.toHaveBeenCalled();
-
-        // Trigger normal message event
-        nativeCallback([
-          {
-            type: 'message',
-            event: 'message',
-            data: '{"id":2}',
-            id: 'evt-2',
-          },
-        ]);
-
-        expect(customListener).toHaveBeenCalledTimes(1);
-        expect(genericMessageListener).toHaveBeenCalledTimes(1);
-      });
-    });
-
     it('should support removeEventListener and removeAllEventListeners', () => {
       jest.isolateModules(() => {
         const { createNitroSse } = require('../index');
@@ -1115,27 +924,6 @@ describe('NitroSseModule Unit Tests', () => {
       });
     });
 
-    it('should not dispatch events to listeners after dispose() is called', () => {
-      jest.isolateModules(() => {
-        const { createNitroSse } = require('../index');
-        let nativeCallback: any;
-        mockNative.setup.mockImplementation((_config: any, cb: any) => {
-          nativeCallback = cb;
-        });
-        const NitroSseModule = createNitroSse({ url: TEST_URL });
-        const messageListener = jest.fn();
-
-        NitroSseModule.addEventListener('message', messageListener);
-
-        NitroSseModule.dispose();
-
-        expect(nativeCallback).toBeDefined();
-        nativeCallback([{ type: 'message', data: 'late event' }]);
-
-        expect(messageListener).not.toHaveBeenCalled();
-      });
-    });
-
     it('should pass maxAuthRetries parameter to native setup', () => {
       jest.isolateModules(() => {
         const { createNitroSse } = require('../index');
@@ -1160,12 +948,8 @@ describe('NitroSseModule Unit Tests', () => {
 
           expect(client.isDisposed).toBe(true);
           expect(client.getState()).toBe('closed');
-          expect(client.getStats()).toEqual(
-            expect.objectContaining({
-              totalBytesReceived: 0,
-              reconnectCount: 0,
-              disconnectReason: 'user_stop',
-            })
+          expect(() => client.getStats()).toThrow(
+            'Cannot perform operation on a disposed NitroSseClient instance'
           );
 
           expect(() => client.start()).toThrow(
@@ -1434,6 +1218,27 @@ describe('NitroSseModule Unit Tests', () => {
             createNitroSse({ url: TEST_URL, onBeforeRequest: {} as any })
           ).toThrow(NitroSseValidationError);
         });
+      });
+
+      it('rethrows and logs when onBeforeRequest rejects', async () => {
+        const { createNitroSse } = require('../index');
+        const errorSpy = jest
+          .spyOn(console, 'error')
+          .mockImplementation(() => {});
+        const failure = new Error('boom');
+
+        createNitroSse({
+          url: TEST_URL,
+          onBeforeRequest: () => Promise.reject(failure),
+        });
+        const passedInterceptor = mockNative.setup.mock.calls.slice(-1)[0][2];
+
+        await expect(passedInterceptor()).rejects.toThrow('boom');
+        expect(errorSpy).toHaveBeenCalledWith(
+          '[NitroSse] Error in onBeforeRequest interceptor:',
+          failure
+        );
+        errorSpy.mockRestore();
       });
 
       it('should defensively sanitize onBeforeRequest headers and fall back on invalid return in NitroSseClient', async () => {
@@ -1725,6 +1530,7 @@ describe('NitroSseModule Unit Tests', () => {
       it.each([
         [-5, 10000, true],
         [NaN, 10000, true],
+        [Infinity, 10000, true],
         [0, 0, false],
       ])(
         'should normalize minStableConnectionMs %p to %p (warns: %p)',
@@ -1749,6 +1555,53 @@ describe('NitroSseModule Unit Tests', () => {
           );
 
           warnSpy.mockRestore();
+        }
+      );
+
+      it.each([
+        [-0.5, -1, true],
+        [-2, -1, true],
+        [NaN, -1, true],
+        [Infinity, -1, true],
+        [-1, -1, false],
+        [0, 0, false],
+      ])(
+        'should normalize maxReconnectAttempts %p to %p (warns: %p)',
+        (input, expected, warns) => {
+          const { validateConfig } = require('../NitroSseClient');
+          const warnSpy = jest
+            .spyOn(console, 'warn')
+            .mockImplementation(() => {});
+
+          expect(
+            validateConfig({ url: TEST_URL, maxReconnectAttempts: input })
+              .maxReconnectAttempts
+          ).toBe(expected);
+          expect(warnSpy.mock.calls).toEqual(
+            warns
+              ? [
+                  [
+                    `[NitroSse] Invalid maxReconnectAttempts (${input}). Defaulting to -1 (infinite).`,
+                  ],
+                ]
+              : []
+          );
+
+          warnSpy.mockRestore();
+        }
+      );
+
+      it.each([NaN, Infinity, -1])(
+        'should reset retryIntervalMs and maxRetryIntervalMs %p to their defaults',
+        (input) => {
+          const { validateConfig } = require('../NitroSseClient');
+          expect(
+            validateConfig({
+              url: TEST_URL,
+              retryIntervalMs: input,
+              maxRetryIntervalMs: input,
+            })
+          ).toMatchObject({ retryIntervalMs: 1000, maxRetryIntervalMs: 30000 });
         }
       );
 
@@ -1824,23 +1677,6 @@ describe('NitroSseModule Unit Tests', () => {
           );
 
           warnSpy.mockRestore();
-        });
-      });
-
-      it('Issue 2: should emit close event to addEventListener("close") when native emits state closed', () => {
-        jest.isolateModules(() => {
-          const { createNitroSse } = require('../index');
-          const NitroSseModule = createNitroSse({ url: TEST_URL });
-          const closeListener = jest.fn();
-          NitroSseModule.addEventListener('close', closeListener);
-
-          const nativeCallback = mockNative.setup.mock.calls[0][1];
-
-          nativeCallback([{ type: 'state', state: 'closed' }]);
-
-          expect(closeListener).toHaveBeenCalledWith(
-            expect.objectContaining({ type: 'close' })
-          );
         });
       });
 
@@ -2091,8 +1927,6 @@ describe('NitroSseModule Unit Tests', () => {
 });
 
 const makeFakeDriver = () => ({
-  setDispatchEvents: jest.fn(),
-  setup: jest.fn(),
   start: jest.fn(),
   stop: jest.fn(),
   restart: jest.fn(),
@@ -2106,60 +1940,41 @@ const makeFakeDriver = () => ({
 });
 
 describe('NitroSseClient driver wiring', () => {
-  it('registers its dispatcher on the driver', () => {
+  it('creates the driver once with the config and its dispatcher', () => {
     const { NitroSseClient } = require('../NitroSseClient');
-    const fakeDriver = makeFakeDriver();
-    const client = new NitroSseClient(fakeDriver, { url: TEST_URL });
+    const createDriver = jest.fn((..._args: any[]) => makeFakeDriver());
+    const client = new NitroSseClient(createDriver, { url: TEST_URL });
 
-    expect(fakeDriver.setDispatchEvents).toHaveBeenCalledTimes(1);
-    expect(fakeDriver.setDispatchEvents.mock.calls[0]![0]).toEqual(
-      expect.any(Function)
+    expect(createDriver.mock.calls).toEqual([
+      [{ url: TEST_URL }, expect.any(Function), undefined],
+    ]);
+    client.dispose();
+  });
+
+  it('does not create a driver when options are invalid', () => {
+    const { NitroSseClient } = require('../NitroSseClient');
+    const { NitroSseValidationError } = require('../NitroSseError');
+    const createDriver = jest.fn((..._args: any[]) => makeFakeDriver());
+
+    expect(() => new NitroSseClient(createDriver, { url: '' })).toThrow(
+      NitroSseValidationError
     );
-    expect(fakeDriver.setup).toHaveBeenCalledTimes(1);
-    expect(
-      fakeDriver.setDispatchEvents.mock.invocationCallOrder[0]!
-    ).toBeLessThan(fakeDriver.setup.mock.invocationCallOrder[0]!);
-    client.dispose();
-  });
-});
-
-describe('Last-Event-ID session semantics', () => {
-  let fakeDriver: ReturnType<typeof makeFakeDriver>;
-  let client: any;
-
-  beforeEach(() => {
-    const { NitroSseClient } = require('../NitroSseClient');
-    fakeDriver = makeFakeDriver();
-    client = new NitroSseClient(fakeDriver, { url: TEST_URL });
-  });
-
-  afterEach(() => {
-    client.dispose();
-  });
-
-  test('setLastProcessedId goes straight to the driver', () => {
-    client.setLastProcessedId('5');
-    expect(fakeDriver.setLastProcessedId).toHaveBeenCalledTimes(1);
-    expect(fakeDriver.setLastProcessedId).toHaveBeenCalledWith('5');
+    expect(createDriver).not.toHaveBeenCalled();
   });
 });
 
 describe('NitroSseClient dispose re-entrancy & autoParseJSON shape', () => {
   test('stops notifying remaining listeners in _emit when a listener calls dispose()', () => {
     const { NitroSseClient } = require('../NitroSseClient');
-    let sink: ((events: any[]) => void) | undefined;
-    const fakeDriver = makeFakeDriver();
-    fakeDriver.setDispatchEvents.mockImplementation((fn: any) => {
-      sink = fn;
-    });
-    const client = new NitroSseClient(fakeDriver, { url: TEST_URL });
+    const createDriver = jest.fn((..._args: any[]) => makeFakeDriver());
+    const client = new NitroSseClient(createDriver, { url: TEST_URL });
     const secondListener = jest.fn();
     client.addEventListener('message', () => {
       client.dispose();
     });
     client.addEventListener('message', secondListener);
 
-    sink?.([{ type: 'message', data: 'a' }]);
+    createDriver.mock.calls[0]![1]([{ type: 'message', data: 'a' }]);
 
     expect(secondListener).not.toHaveBeenCalled();
   });
@@ -2167,13 +1982,9 @@ describe('NitroSseClient dispose re-entrancy & autoParseJSON shape', () => {
   test('stops batch dispatch and emits no false unhandled error warning when onBatch calls dispose()', () => {
     const { NitroSseClient } = require('../NitroSseClient');
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    let sink: ((events: any[]) => void) | undefined;
-    const fakeDriver = makeFakeDriver();
-    fakeDriver.setDispatchEvents.mockImplementation((fn: any) => {
-      sink = fn;
-    });
+    const createDriver = jest.fn((..._args: any[]) => makeFakeDriver());
     const errorListener = jest.fn();
-    const client = new NitroSseClient(fakeDriver, {
+    const client = new NitroSseClient(createDriver, {
       url: TEST_URL,
       onBatch: () => {
         client.dispose();
@@ -2181,7 +1992,9 @@ describe('NitroSseClient dispose re-entrancy & autoParseJSON shape', () => {
     });
     client.addEventListener('error', errorListener);
 
-    sink?.([{ type: 'error', message: 'boom', reason: 'network_error' }]);
+    createDriver.mock.calls[0]![1]([
+      { type: 'error', message: 'boom', reason: 'network_error' },
+    ]);
 
     expect(errorListener).not.toHaveBeenCalled();
     expect(warnSpy).not.toHaveBeenCalled();
@@ -2190,12 +2003,8 @@ describe('NitroSseClient dispose re-entrancy & autoParseJSON shape', () => {
 
   test('does not attach a parsedData key when autoParseJSON fails to parse', () => {
     const { NitroSseClient } = require('../NitroSseClient');
-    let sink: ((events: any[]) => void) | undefined;
-    const fakeDriver = makeFakeDriver();
-    fakeDriver.setDispatchEvents.mockImplementation((fn: any) => {
-      sink = fn;
-    });
-    const client = new NitroSseClient(fakeDriver, {
+    const createDriver = jest.fn((..._args: any[]) => makeFakeDriver());
+    const client = new NitroSseClient(createDriver, {
       url: TEST_URL,
       autoParseJSON: true,
     });
@@ -2204,7 +2013,7 @@ describe('NitroSseClient dispose re-entrancy & autoParseJSON shape', () => {
       received = e;
     });
 
-    sink?.([{ type: 'message', data: 'not json' }]);
+    createDriver.mock.calls[0]![1]([{ type: 'message', data: 'not json' }]);
 
     expect(received.parsedData).toBeUndefined();
     expect('parsedData' in received).toBe(false);

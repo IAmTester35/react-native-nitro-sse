@@ -9,8 +9,7 @@ import type { SseClient, SseClientOptions } from './SseInterface';
 /**
  * Creates and configures an SSE client for iOS and Android using Nitro Modules (JSI). Does not start it.
  *
- * @param options Connection config and JS-only options (`onBeforeRequest`, `onBatch`, `autoParseJSON`,
- *   `namedEventDispatch`).
+ * @param options Connection config and JS-only options (`onBeforeRequest`, `onBatch`, `autoParseJSON`).
  * @returns An SseClient instance backed by native NitroSse.
  * @throws {NitroSseModuleNotFoundError} If the native NitroSse module cannot be found.
  * @throws {NitroSseValidationError} If `options` are invalid; the native object is disposed first.
@@ -26,10 +25,14 @@ export function createNitroSse(options: SseClientOptions): SseClient {
   }
 
   if (nativeSse) {
+    const native = nativeSse;
     try {
-      return new NitroSseClient(new NativeDriver(nativeSse), options);
+      return new NitroSseClient(
+        (...args) => new NativeDriver(native, ...args),
+        options
+      );
     } catch (error) {
-      nativeSse.dispose();
+      native.dispose();
       throw error;
     }
   }

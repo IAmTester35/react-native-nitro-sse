@@ -4,8 +4,10 @@ import type {
   SseStats,
   SseState,
   SseEventReason,
-  SseEventType,
 } from './SseInterface';
+
+/** Event types native can emit. `close` is synthesized in JS, so it is not on the wire. */
+type SseEventType = 'open' | 'message' | 'error' | 'heartbeat' | 'state';
 
 /**
  * Concrete SSE event representation passed across the JSI barrier.

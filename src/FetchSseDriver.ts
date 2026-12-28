@@ -118,42 +118,19 @@ class SseReconnectStrategy {
   /** The session currently open; consumed by settleSession(). */
   private _session?: { openedAtMs: number; receivedData: boolean };
 
+  /** Expects numbers already normalized by `validateConfig`; `undefined` selects the default. */
   configure(
-    retryIntervalMs?: number,
-    maxRetryIntervalMs?: number,
-    jitterFactor?: number,
-    maxReconnectAttempts?: number,
-    minStableConnectionMs?: number
+    retryIntervalMs = 1000,
+    maxRetryIntervalMs = 30000,
+    jitterFactor = 0.5,
+    maxReconnectAttempts = -1,
+    minStableConnectionMs = 10000
   ): void {
-    if (isValidNonNegative(retryIntervalMs)) {
-      this._retryInterval = retryIntervalMs / 1000.0;
-    } else {
-      this._retryInterval = 1.0;
-    }
-
-    if (isValidNonNegative(maxRetryIntervalMs)) {
-      this._maxRetryInterval = maxRetryIntervalMs / 1000.0;
-    } else {
-      this._maxRetryInterval = 30.0;
-    }
-
-    if (typeof jitterFactor === 'number' && Number.isFinite(jitterFactor)) {
-      this._jitterFactor = Math.min(Math.max(0.0, jitterFactor), 1.0);
-    } else {
-      this._jitterFactor = 0.5;
-    }
-
-    if (isValidNonNegative(maxReconnectAttempts)) {
-      this._maxReconnectAttempts = maxReconnectAttempts;
-    } else {
-      this._maxReconnectAttempts = -1;
-    }
-
-    if (isValidNonNegative(minStableConnectionMs)) {
-      this._minStableConnectionMs = minStableConnectionMs;
-    } else {
-      this._minStableConnectionMs = 10000;
-    }
+    this._retryInterval = retryIntervalMs / 1000.0;
+    this._maxRetryInterval = maxRetryIntervalMs / 1000.0;
+    this._jitterFactor = jitterFactor;
+    this._maxReconnectAttempts = maxReconnectAttempts;
+    this._minStableConnectionMs = minStableConnectionMs;
   }
 
   get maxReconnectAttempts(): number {
@@ -248,9 +225,9 @@ class SseReconnectStrategy {
  * Web SSE Driver executing server-sent events using WHATWG fetch(), ReadableStream, and TextDecoder.
  */
 export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
-  private _config?: SseConfig;
-  private _onBeforeRequest?: () => Promise<Record<string, string>>;
-  private _dispatchEvents: (events: SseEvent[]) => void;
+  private readonly _config: SseConfig;
+  private readonly _onBeforeRequest?: () => Promise<Record<string, string>>;
+  private readonly _dispatchEvents: (events: SseEvent[]) => void;
 
   private _state: SseState = 'idle';
   private _lastEmittedStateReason?: SseEventReason;
@@ -309,23 +286,15 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
 
   private _removeNetworkListeners?: () => void;
 
-  constructor(dispatchEvents: (events: SseEvent[]) => void = () => {}) {
-    this._dispatchEvents = dispatchEvents;
-  }
-
-  setDispatchEvents(dispatchEvents: (events: SseEvent[]) => void): void {
-    this._dispatchEvents = dispatchEvents;
-  }
-
-  setup(
+  constructor(
     config: SseConfig,
+    dispatchEvents: (events: SseEvent[]) => void,
     onBeforeRequest?: () => Promise<Record<string, string>>
-  ): void {
+  ) {
     this._config = config;
+    this._dispatchEvents = dispatchEvents;
     this._onBeforeRequest = onBeforeRequest;
     this._staticHeaders = config.headers ?? {};
-    this._wasRunningBeforeNetworkLoss = false;
-
     this._lastProcessedId = findLastEventIdHeader(config.headers);
 
     this._reconnectStrategy.configure(
@@ -338,17 +307,10 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
 
     if (config.monitorNetwork !== false) {
       this._setupNetworkListeners();
-    } else {
-      this._teardownNetworkListeners();
     }
   }
 
   start(): void {
-    if (!this._config) {
-      throw new Error(
-        '[FetchSseDriver] Cannot start: driver is not configured. Call setup() first.'
-      );
-    }
     if (this._isRunning) {
       // Immediate "Retry Now": replaces the backoff wait, or the reconnect attempt already in flight
       if (this._state === 'reconnecting') {
@@ -385,9 +347,6 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
   }
 
   restart(): void {
-    if (!this._config) {
-      return;
-    }
     this._connectedAt = undefined;
     this._teardownConnection();
 
@@ -1131,143 +1090,101 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       return undefined;
     }
 
-    if (response.body && typeof response.body.getReader === 'function') {
-      const reader = response.body.getReader();
-      this._activeReader = reader;
-      const chunks: Uint8Array[] = [];
-      let totalBytes = 0;
-      let timedOut = false;
+    if (!response.body || typeof response.body.getReader !== 'function') {
+      return undefined;
+    }
 
-      let streamTimer: ReturnType<typeof setTimeout> | undefined;
-      const timeoutPromise = new Promise<{ value: undefined; done: true }>(
-        (resolve) => {
-          streamTimer = setTimeout(() => {
-            if (this._errorBodyTimer === streamTimer) {
-              this._errorBodyTimer = undefined;
-            }
-            timedOut = true;
-            resolve({ value: undefined, done: true });
-            try {
-              reader.cancel().catch(() => {});
-            } catch {
-              // Ignore reader cancellation errors
-            }
-            try {
-              abortController.abort();
-            } catch {
-              // Ignore abort errors
-            }
-          }, remainingTimeoutMs);
-          this._errorBodyTimer = streamTimer;
-        }
-      );
+    const reader = response.body.getReader();
+    this._activeReader = reader;
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    let timedOut = false;
 
-      try {
-        while (
-          totalBytes < MAX_ERROR_BODY_BYTES &&
-          !timedOut &&
-          !this._isStale(attemptVersion)
-        ) {
-          const { value, done } = await Promise.race([
-            reader.read(),
-            timeoutPromise,
-          ]);
-          if (timedOut || this._isStale(attemptVersion) || done) {
-            break;
-          }
-          if (value && value.byteLength > 0) {
-            const remaining = MAX_ERROR_BODY_BYTES - totalBytes;
-            const slice =
-              value.byteLength > remaining
-                ? value.subarray(0, remaining)
-                : value;
-            chunks.push(slice);
-            totalBytes += slice.byteLength;
-          }
-        }
-      } catch {
-        // Preserve already-buffered partial error body bytes before disconnect/abort
-      } finally {
-        if (streamTimer !== undefined) {
-          clearTimeout(streamTimer);
+    let streamTimer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<{ value: undefined; done: true }>(
+      (resolve) => {
+        streamTimer = setTimeout(() => {
           if (this._errorBodyTimer === streamTimer) {
             this._errorBodyTimer = undefined;
           }
-        }
-        if (this._activeReader === reader) {
-          this._activeReader = undefined;
-        }
-        try {
-          reader.cancel().catch(() => {});
-        } catch {
-          // Ignore reader cancellation errors
-        }
-        try {
-          reader.releaseLock();
-        } catch {
-          // Ignore releaseLock errors
-        }
+          timedOut = true;
+          resolve({ value: undefined, done: true });
+          try {
+            reader.cancel().catch(() => {});
+          } catch {
+            // Ignore reader cancellation errors
+          }
+          try {
+            abortController.abort();
+          } catch {
+            // Ignore abort errors
+          }
+        }, remainingTimeoutMs);
+        this._errorBodyTimer = streamTimer;
       }
+    );
 
-      if (this._isStale(attemptVersion) || totalBytes === 0) {
-        return undefined;
-      }
-
-      let combined: Uint8Array;
-      if (chunks.length === 1 && chunks[0]) {
-        combined = chunks[0];
-      } else {
-        combined = new Uint8Array(totalBytes);
-        let offset = 0;
-        for (const chunk of chunks) {
-          combined.set(chunk, offset);
-          offset += chunk.byteLength;
-        }
-      }
-      const decoded = new TextDecoder('utf-8').decode(combined);
-      return decoded.length > 0 ? decoded : undefined;
-    }
-
-    // Fallback for environments without ReadableStream body support
-    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
-    const fallbackTimeoutPromise = new Promise<undefined>((resolve) => {
-      fallbackTimer = setTimeout(() => {
-        if (this._errorBodyTimer === fallbackTimer) {
-          this._errorBodyTimer = undefined;
-        }
-        resolve(undefined);
-        try {
-          abortController.abort();
-        } catch {
-          // Ignore abort errors
-        }
-      }, remainingTimeoutMs);
-      this._errorBodyTimer = fallbackTimer;
-    });
-
-    let raw: string | undefined;
     try {
-      raw = await Promise.race([response.text(), fallbackTimeoutPromise]);
+      while (
+        totalBytes < MAX_ERROR_BODY_BYTES &&
+        !timedOut &&
+        !this._isStale(attemptVersion)
+      ) {
+        const { value, done } = await Promise.race([
+          reader.read(),
+          timeoutPromise,
+        ]);
+        if (timedOut || this._isStale(attemptVersion) || done) {
+          break;
+        }
+        if (value && value.byteLength > 0) {
+          const remaining = MAX_ERROR_BODY_BYTES - totalBytes;
+          const slice =
+            value.byteLength > remaining ? value.subarray(0, remaining) : value;
+          chunks.push(slice);
+          totalBytes += slice.byteLength;
+        }
+      }
     } catch {
-      // Ignore body reading error
+      // Preserve already-buffered partial error body bytes before disconnect/abort
     } finally {
-      if (fallbackTimer !== undefined) {
-        clearTimeout(fallbackTimer);
-        if (this._errorBodyTimer === fallbackTimer) {
+      if (streamTimer !== undefined) {
+        clearTimeout(streamTimer);
+        if (this._errorBodyTimer === streamTimer) {
           this._errorBodyTimer = undefined;
         }
       }
+      if (this._activeReader === reader) {
+        this._activeReader = undefined;
+      }
+      try {
+        reader.cancel().catch(() => {});
+      } catch {
+        // Ignore reader cancellation errors
+      }
+      try {
+        reader.releaseLock();
+      } catch {
+        // Ignore releaseLock errors
+      }
     }
 
-    if (this._isStale(attemptVersion) || !raw) {
+    if (this._isStale(attemptVersion) || totalBytes === 0) {
       return undefined;
     }
-    const encoded = new TextEncoder().encode(raw);
-    const bounded =
-      encoded.byteLength > MAX_ERROR_BODY_BYTES
-        ? encoded.subarray(0, MAX_ERROR_BODY_BYTES)
-        : encoded;
-    const decoded = new TextDecoder('utf-8').decode(bounded);
+
+    let combined: Uint8Array;
+    if (chunks.length === 1 && chunks[0]) {
+      combined = chunks[0];
+    } else {
+      combined = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+    }
+    const decoded = new TextDecoder('utf-8').decode(combined);
     return decoded.length > 0 ? decoded : undefined;
   }
 
@@ -1292,7 +1209,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
 
   private _resetReadTimeout(
     attemptVersion: number,
-    config: SseConfig = this._config!
+    config: SseConfig = this._config
   ): void {
     this._clearReadTimeout();
     const readTimeoutMs = config.readTimeoutMs ?? 300000;
@@ -1389,8 +1306,8 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
    * `start()`, `restart()` or `stop()` never acts on a half-finished transition.
    */
   private _queueEvent(event: SseEvent): void {
-    const batchingIntervalMs = this._config?.batchingIntervalMs ?? 0;
-    const maxBufferSize = resolveMaxBufferSize(this._config?.maxBufferSize);
+    const batchingIntervalMs = this._config.batchingIntervalMs ?? 0;
+    const maxBufferSize = resolveMaxBufferSize(this._config.maxBufferSize);
 
     this._batchBuffer.push(event);
     if (this._batchBuffer.length > this._peakBufferedEvents) {
@@ -1536,8 +1453,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
   private _setupNetworkListeners(): void {
     if (
       typeof window === 'undefined' ||
-      typeof window.addEventListener !== 'function' ||
-      this._removeNetworkListeners !== undefined
+      typeof window.addEventListener !== 'function'
     )
       return;
 

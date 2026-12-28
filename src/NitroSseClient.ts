@@ -7,7 +7,7 @@ import type {
   SseStats,
   SseState,
 } from './SseInterface';
-import type { SseDriver } from './SseDriver';
+import type { SseDriver, SseDriverFactory } from './SseDriver';
 import {
   NitroSseValidationError,
   NitroSseDisposedError,
@@ -229,18 +229,6 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
     );
   }
 
-  if (
-    config.namedEventDispatch !== undefined &&
-    config.namedEventDispatch !== 'legacy' &&
-    config.namedEventDispatch !== 'whatwg'
-  ) {
-    throw new NitroSseValidationError(
-      "[NitroSse] Invalid config: 'namedEventDispatch' must be 'legacy' or 'whatwg'.",
-      'INVALID_CONFIG',
-      { received: config.namedEventDispatch }
-    );
-  }
-
   let connectionTimeoutMs = config.connectionTimeoutMs;
   if (connectionTimeoutMs !== undefined) {
     if (!Number.isFinite(connectionTimeoutMs) || connectionTimeoutMs < 0) {
@@ -333,7 +321,10 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
 
   let maxReconnectAttempts = config.maxReconnectAttempts;
   if (maxReconnectAttempts !== undefined) {
-    if (!Number.isFinite(maxReconnectAttempts) || maxReconnectAttempts < -1) {
+    if (
+      !Number.isFinite(maxReconnectAttempts) ||
+      (maxReconnectAttempts < 0 && maxReconnectAttempts !== -1)
+    ) {
       devWarn(
         `[NitroSse] Invalid maxReconnectAttempts (${maxReconnectAttempts}). Defaulting to -1 (infinite).`
       );
@@ -394,7 +385,6 @@ function toDriverConfig(options: SseClientOptions): SseConfig {
   delete config.onBeforeRequest;
   delete config.onBatch;
   delete config.autoParseJSON;
-  delete config.namedEventDispatch;
   return config;
 }
 
@@ -402,11 +392,10 @@ function toDriverConfig(options: SseClientOptions): SseConfig {
  * Public facade and typed event emitter for NitroSse, delegating streaming execution to an SseDriver strategy.
  */
 export class NitroSseClient implements SseClient {
-  private _driver: SseDriver;
+  private readonly _driver: SseDriver;
   private _listeners: Map<string, Set<AnyListener>> = new Map();
   private _onBatch?: (events: SseEvent[]) => void;
   private _autoParseJSON: boolean;
-  private _legacyNamedDispatch: boolean;
   private _messageTap?: (event: SseMessageEvent) => void;
   private _droppedEventWarner = new WarnOncePerName();
   private _config: SseConfig;
@@ -416,13 +405,11 @@ export class NitroSseClient implements SseClient {
   private _warnedInsecureInterceptorUrl: string | null = null;
 
   /**
-   * Validates `options`, then configures `driver` once. Does not start the stream.
-   * @throws {NitroSseValidationError} If `options` are invalid; thrown before any call to `driver`.
+   * Validates `options`, then calls `createDriver` once. Does not start the stream.
+   * @throws {NitroSseValidationError} If `options` are invalid; thrown before `createDriver` is called.
    */
-  constructor(driver: SseDriver, options: SseClientOptions) {
+  constructor(createDriver: SseDriverFactory, options: SseClientOptions) {
     const validatedConfig = validateConfig(options);
-    this._driver = driver;
-    this._driver.setDispatchEvents((events) => this._dispatchEvents(events));
 
     const cleanHeaders =
       validatedConfig.headers !== undefined
@@ -466,9 +453,12 @@ export class NitroSseClient implements SseClient {
     };
     this._onBatch = validatedConfig.onBatch;
     this._autoParseJSON = validatedConfig.autoParseJSON === true;
-    this._legacyNamedDispatch = validatedConfig.namedEventDispatch === 'legacy';
 
-    this._driver.setup(this._config, safeOnBeforeRequest);
+    this._driver = createDriver(
+      this._config,
+      (events) => this._dispatchEvents(events),
+      safeOnBeforeRequest
+    );
   }
 
   get isDisposed(): boolean {
@@ -612,12 +602,10 @@ export class NitroSseClient implements SseClient {
       this._emit('message', event);
       return;
     }
-    if (this._legacyNamedDispatch) {
-      this._emit('message', event);
-    } else if (this._isUnreceived(name)) {
+    if (this._isUnreceived(name)) {
       this._droppedEventWarner.warn(
         name,
-        `[NitroSse] Event "${name}" has no listener and was dropped. Since v4 named events are no longer delivered to 'message' listeners: add addEventListener('${name}', ...) or set namedEventDispatch: 'legacy'.`
+        `[NitroSse] Event "${name}" has no listener and was dropped. Since v4 named events are no longer delivered to 'message' listeners: add addEventListener('${name}', ...).`
       );
     }
     this._emit(name, event);
@@ -683,35 +671,7 @@ export class NitroSseClient implements SseClient {
   }
 
   getStats(): SseStats {
-    if (this._isDisposed) {
-      return {
-        rawBytesReceived: 0,
-        decompressedBytesReceived: undefined,
-        totalBytesReceived: 0,
-        chunksReceived: 0,
-        lastStatusCode: undefined,
-        totalEventsReceived: 0,
-        commentsReceived: 0,
-        linesParsed: 0,
-        parseErrors: 0,
-        serverRetryDelayMs: undefined,
-        connectedAt: undefined,
-        timeToFirstByteMs: undefined,
-        lastEventTime: undefined,
-        lastHeartbeatTime: undefined,
-        maxEventGapMs: 0,
-        eventsBuffered: 0,
-        peakBufferedEvents: 0,
-        bufferFlushCount: 0,
-        bufferOverflowCount: 0,
-        connectionAttempts: 0,
-        reconnectCount: 0,
-        lastReconnectDelayMs: undefined,
-        disconnectReason: 'user_stop',
-        lastErrorTime: undefined,
-        lastErrorCode: undefined,
-      };
-    }
+    this._checkDisposed();
     return this._driver.getStats();
   }
 
