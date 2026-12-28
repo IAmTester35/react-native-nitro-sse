@@ -62,8 +62,9 @@ JS Callback `onEvent(events: SseEvent[])`
 ```
 
 - **`batchingIntervalMs`**: If > 0, events accumulate in native memory and flush to JS at fixed interval windows.
-- **`maxBufferSize`**: Memory safety threshold (default 1000). When pending events exceed this limit, `SseEventBuffer` forces an immediate `flush()` to JS regardless of `batchingIntervalMs`.
+- **`maxBufferSize`**: Batch size threshold (default 1000); it does not limit memory, see Backpressure. When pending events exceed this limit, `SseEventBuffer` forces an immediate `flush()` to JS regardless of `batchingIntervalMs`.
 - **Manual Flush**: JS can explicitly trigger `client.flush()` to force immediate dispatch of buffered events.
+- **Backpressure (`SseDeliveryGate`)**: Weighs every stream event (text plus 512 bytes) from parsing until `NativeDriver` calls `acknowledgeBatch()`, once per `onEvent` batch after the listeners ran. At 16 MiB the buffer is flushed and reading pauses; at 8 MiB it resumes. Android blocks OkHttp's reader thread. iOS suspends the URLSession delegate queue, because `task.suspend()` does not stop a response that is already streaming; data waiting for the parser is limited to 1 MiB the same way. Always resume that queue when the transport ends, or the session leaks. On iOS the read timeout keeps counting during a pause. Web needs none of this: it reads on the JS thread.
 
 ---
 
@@ -132,4 +133,4 @@ The `NitroSseClient.ts` wrapper drives an `SseDriver` (`NativeDriver` around the
 
 `useNitroSse` receives messages through an internal tap (`_setMessageTap`) and routes them to `onMessage` / `events[name]`. Its `headersRef` holds the headers in effect: the `headers` option, replaced by `setHeaders()` until the option's value changes. A change of `headers` also retries a client creation that failed.
 
-Each entry file binds the hook to its own factory with `createUseNitroSse(createNitroSse)`. Shared code must not import a module that has `.native`/`.web` variants: the built ESM cannot name it with a file extension. `yarn check:esm` (after `yarn prepare`) checks this and that the Web entry does not reach the native packages.
+Each entry file binds the hook to its own factory with `createUseNitroSse(createNitroSse)`. Shared code must not import a module that has `.native`/`.web` variants: the built ESM cannot name it with a file extension. `yarn check:esm` (after `yarn prepare`) checks this and that the Web entry does not reach the native packages. `yarn prepare` also removes the declaration maps `bob build` always emits (`scripts/strip-declaration-maps.mjs`): the package publishes no source maps, and `yarn check:esm` fails if a built file still points at one.

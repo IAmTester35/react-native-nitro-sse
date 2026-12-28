@@ -12,7 +12,7 @@ The iOS implementation is built on native Apple Foundation `URLSession` (`URLSes
 
 1. **`NitroSse.swift`**:
    - Primary class inheriting from `HybridNitroSseSpec`.
-   - Implements JSI spec methods: `setup`, `start`, `stop`, `restart`, `flush`, `setLastProcessedId`, `setHeaders`, `setHeartbeatEventsEnabled`, `getStats`, `getState`.
+   - Implements JSI spec methods: `setup`, `start`, `stop`, `restart`, `flush`, `setLastProcessedId`, `setHeaders`, `setHeartbeatEventsEnabled`, `acknowledgeBatch`, `getStats`, `getState`.
    - Listens to `SseConnectionDelegate` to handle open events (carrying raw `HTTPURLResponse` for DevTools inspector), message chunks, heartbeat comments, and socket failures.
 2. **`SseConnectionHandler.swift`**:
    - Implements `SseEventParser` strictly conforming to WHATWG SSE specification (line break framing, comments, multi-line data, ID resets, and retry directives).
@@ -24,6 +24,7 @@ The iOS implementation is built on native Apple Foundation `URLSession` (`URLSes
 4. **`SseEventBuffer.swift`**:
    - Manages buffering of `SseEvent` objects in native memory.
    - Schedules batch flushing via `DispatchSourceTimer` based on `batchingIntervalMs` or forces immediate flushing upon reaching `maxBufferSize`.
+   - `SseDeliveryGate.swift` limits the memory of events JS has not processed yet (see Backpressure in `architecture.md`); `RealSseEventSource` pauses reading by suspending its delegate queue.
 5. **`SseLifecycleManager.swift`**:
    - Registers NotificationCenter observers for `UIApplication.didEnterBackgroundNotification` and `willEnterForegroundNotification`.
    - Manages `UIBackgroundTaskIdentifier` to extend background execution when `backgroundExecution: true`.
@@ -56,6 +57,8 @@ The Android implementation is built on plain **OkHttp** (`okhttp3.Call`, without
 4. **`SseEventBuffer.kt`**:
    - Accumulates native `SseEvent` items and flushes them in batches directly on `sseDispatcher`, with `onEvent` callbacks safely routed to the JS thread via Nitro's `CallInvoker`.
    - Validates `maxBufferSize` thresholds against invalid numbers (`NaN`, infinity, <= 0).
+   - `SseEventInbox.kt` hands events from OkHttp's thread to `sseDispatcher` with one posted task per batch. Do not post one task per event: Android's `MessageQueue` is a linked list, so each post gets slower as the backlog grows.
+   - `SseDeliveryGate.kt` limits the memory of events JS has not processed yet (see Backpressure in `architecture.md`); OkHttp's reader thread waits in `awaitCapacity()`.
 5. **`SseLifecycleManager.kt`**:
    - Uses Android Jetpack's `DefaultLifecycleObserver` registered with `ProcessLifecycleOwner.get().lifecycle` to observe `ON_STOP` (app background) and `ON_START` (app foreground).
 6. **`SseNetworkMonitor.kt`**:

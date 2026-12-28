@@ -34,6 +34,10 @@
 - **Invalid request headers (Web)**: Headers rejected by `fetch()` (such as non-Latin-1 values) now fail with `reason: 'invalid_config'` instead of retrying forever as network errors, matching Android.
 - **Event names with whitespace**: Surrounding whitespace is trimmed when matching listeners (e.g. `event: price ` matches `price`, and whitespace-only names are treated as unnamed).
 - **`useNitroSse` headers**: Headers set via `setHeaders()` persist across client recreations until the `headers` option changes. If client creation fails due to invalid `headers`, the hook retries automatically once `headers` change.
+- **`getStats()` parity**: `disconnectReason` is `'server_error'` for every HTTP response that is not a valid stream (Web reported `'timeout'` for HTTP `408`; iOS and Android reported `'network_error'` for other 2xx and unfollowed 3xx). Errors the client raises itself (`invalid_config`, `interceptor_error`, `auth_limit` from `onBeforeRequest`, `max_reconnect_attempts`) now set `lastErrorTime` on iOS and Android too, set `lastErrorCode` to their `reason` on every platform, and leave `disconnectReason` unchanged.
+- **Memory while JS is busy (iOS/Android)**: Events waiting for a blocked JS thread no longer pile up without limit. Reading from the network pauses at about 16 MB of waiting events and resumes as JS catches up; no event is dropped. `maxBufferSize` alone did not prevent this, because it only flushes to JS sooner.
+- **Large bursts (Android)**: Delivery no longer slows down as unprocessed events pile up, such as when a server replays a long history. Queuing an event used to cost more the longer the queue was; events that arrive together now share one task.
+- **`start()` while reconnecting (iOS/Web)**: Retrying immediately now cancels a reconnect attempt that is already in flight instead of leaving its connection open.
 - **Strict ESM & Web bundling**: Built entry files work with strict ESM (Node, Webpack 5 `fullySpecified`), and `index.web.js` no longer imports `react-native` or `react-native-nitro-modules`—even when using `useNitroSse` alone.
 
 ### Documentation

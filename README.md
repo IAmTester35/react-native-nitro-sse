@@ -340,6 +340,10 @@ useEffect(() => {
 
 `readTimeoutMs` detects dead connections. Any incoming data—including `:` comments—resets the timer. Set it to **2–3×** your server's heartbeat interval (e.g. `45000` for a 15s heartbeat). The 5-minute default (`300000`) can hide a half-open connection for up to 5 minutes.
 
+### When JS falls behind
+
+On iOS and Android, reading from the network pauses once about 16 MB of events are waiting for the JS thread, and resumes as your listeners catch up. No event is dropped, but the server is held back meanwhile and may close the connection if it limits how long a client can stall. On iOS, a pause longer than `readTimeoutMs` ends in a reconnect.
+
 ## Last-Event-ID
 
 - A client starts with the first `Last-Event-ID` header in `options.headers` (case-insensitive; empty means none), then tracks IDs sent by the server. `start()`, `stop()`, `restart()`, and auto-reconnects preserve the current ID.

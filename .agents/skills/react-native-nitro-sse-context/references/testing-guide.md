@@ -48,6 +48,8 @@ Because the library interfaces directly with OS-level networking and hardware li
   - `NitroSseCoordinatorTest.kt`: Tests thread coordination, combining event buffering with custom dispatchers and network monitor generation tracking.
   - `NitroSseIntegrationTest.kt`: Integration tests for SSE data streaming over OkHttp.
   - `AndroidSseDispatcherTest.kt` & `TestSseDispatcher.kt`: Virtual-time dispatcher allowing immediate execution of async tasks without requiring real Android OS HandlerThreads.
+  - `SseEventInboxTest.kt`: Tests the order and batching of events handed from OkHttp's thread to the dispatcher.
+  - `SseDeliveryGateTest.kt` & `NitroSseBackpressureTest.kt`: Test the limit on events waiting for JS, the latter over real sockets; a blocked JS thread is simulated by not acknowledging batches.
   - `HeartbeatScannerTest.kt`: Tests keep-alive ping comment filtering (`: keep-alive`).
 - **Execution Command**:
   ```bash
@@ -67,12 +69,13 @@ Because the library interfaces directly with OS-level networking and hardware li
   - `NitroSseTests.swift`: Tests state transitions, config parameter validation (`testReconnectStrategyValidation`, `testEventBufferMaxBufferSizeValidation`), header replacement, restarts, flushing, and error retries in Swift.
   - `NitroSseCoordinatorTests.swift`: Tests coordination between `SseEventBuffer`, `SseReconnectStrategy`, `SseNetworkMonitor`, and `SseLifecycleManager`.
   - `NitroSseIntegrationTests.swift`: Live HTTP integration tests simulating socket streams against local test server.
+  - `SseDeliveryGateTests.swift` & `NitroSseBackpressureTests.swift`: Same as on Android. They use a local TCP server, because `MockURLProtocol` cannot show whether reading pauses.
   - `MockSseDispatcher.swift`: Synchronous mock dispatcher to test async logic on main/test threads without thread leaks.
 - **Execution Command**:
   ```bash
   yarn test:ios
   ```
-  _(Invokes `xcodebuild test` on Xcode workspace `example/ios/NitroSseExample.xcworkspace` targeting iPhone 16e Simulator)._
+  _(Runs `scripts/test-ios.sh`, auto-selecting an available iPhone simulator — preferring a booted one, then the newest iOS runtime — or `IOS_SIMULATOR_DESTINATION` if set, and invokes `xcodebuild test` on `example/ios/NitroSseExample.xcworkspace`)._
 
 ---
 
