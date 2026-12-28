@@ -574,13 +574,18 @@ export class NitroSseClient implements SseClient {
     this._messageTap = tap;
   }
 
+  /** @internal Hook-only. Whether `addEventListener(type, ...)` has registered a listener. */
+  _hasListener(type: string): boolean {
+    return (this._listeners.get(type)?.size ?? 0) > 0;
+  }
+
   /** True when a server event delivered to `type` listeners would reach nobody, not even `onBatch` or the hook. */
   private _isUnreceived(type: string): boolean {
     return (
       !this._isDisposed &&
       !this._messageTap &&
       !this._onBatch && // onBatch already received the event, so it was not dropped
-      !this._listeners.get(type)?.size
+      !this._hasListener(type)
     );
   }
 

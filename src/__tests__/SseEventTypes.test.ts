@@ -46,6 +46,10 @@ export function typeChecks(
   client.addEventListener('error', onServerEvent);
   // @ts-expect-error surrounding whitespace still trims to lifecycle name 'error'
   client.addEventListener(' error ', onServerEvent);
+  // @ts-expect-error tabs and line breaks are trimmed too
+  client.addEventListener('\terror\n', onServerEvent);
+  // Whitespace around an ordinary name is fine
+  client.addEventListener(' price\t', onServerEvent);
   // @ts-expect-error 'state' listeners receive SseStateEvent
   client.removeEventListener('state', onServerEvent);
   // A name known only at run time cannot be checked and is accepted

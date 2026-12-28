@@ -377,7 +377,16 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
         }
         if (typeof handler === 'function') {
           (handler as (event: SseMessageEvent) => void)(e);
-        } else if (!isLegacy && !callbacksRef.current.onBatch) {
+          return;
+        }
+        // A listener added on the returned client runs after this tap: an event it receives is not dropped
+        const liveClient = clientRef.current as NitroSseClient | null;
+        if (
+          liveClient?._hasListener(LIFECYCLE_NAMES.has(name) ? 'message' : name)
+        ) {
+          return;
+        }
+        if (!isLegacy && !callbacksRef.current.onBatch) {
           getDroppedEventWarner().warn(
             name,
             `[useNitroSse] Event "${name}" has no events handler and was dropped. Since v4 named events are no longer delivered to onMessage: add events: { '${name}': ... } or set namedEventDispatch: 'legacy'.`

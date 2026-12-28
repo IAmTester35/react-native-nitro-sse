@@ -69,6 +69,7 @@ describe('useNitroSse Hook Tests', () => {
       stop: jest.fn(),
       setHeaders: jest.fn(),
       setHeartbeatEventsEnabled: jest.fn(),
+      acknowledgeBatch: jest.fn(),
       setLastProcessedId: jest.fn(),
       getStats: jest.fn().mockReturnValue({
         totalBytesReceived: 1024,
@@ -437,6 +438,7 @@ describe('useNitroSse Hook Tests', () => {
       ...mockNative,
       start: jest.fn(),
       setHeartbeatEventsEnabled: jest.fn(),
+      acknowledgeBatch: jest.fn(),
     };
     (NitroModules.createHybridObject as jest.Mock).mockReturnValue(nextNative);
     mockNative.setHeartbeatEventsEnabled.mockClear();
@@ -2306,6 +2308,29 @@ describe('useNitroSse Hook Tests', () => {
       );
       warnSpy.mockRestore();
     });
+
+    it.each([
+      ['foo', 'foo'],
+      ['error', 'message'],
+    ])(
+      'does not warn about "%s" when a %s listener on the returned client receives it',
+      (eventName, listenerType) => {
+        const warnSpy = jest
+          .spyOn(console, 'warn')
+          .mockImplementation(() => {});
+        useHookHarness({ url: TEST_URL });
+        flushEffects();
+        const { client } = useHookHarness({ url: TEST_URL });
+        const listener = jest.fn();
+        client!.addEventListener(listenerType, listener);
+
+        nativeCallback([named(eventName)]);
+
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(warnSpy).not.toHaveBeenCalled();
+        warnSpy.mockRestore();
+      }
+    );
 
     it('reports a dropped reserved name once, from the hook only', () => {
       const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});

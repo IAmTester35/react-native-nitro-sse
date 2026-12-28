@@ -267,16 +267,20 @@ export interface SseLifecycleEventMap {
   state: SseStateEvent;
 }
 
-type TrimWhitespace<S extends string> = S extends ` ${infer R}`
+/** The ASCII whitespace `String.prototype.trim()` removes; listener names are trimmed at run time. */
+type Whitespace = ' ' | '\t' | '\n' | '\r' | '\v' | '\f';
+
+type TrimWhitespace<S extends string> = S extends `${Whitespace}${infer R}`
   ? TrimWhitespace<R>
-  : S extends `${infer R} `
+  : S extends `${infer R}${Whitespace}`
   ? TrimWhitespace<R>
   : S;
 
 /**
  * The name of a server event as a listener registers it: any name except the lifecycle names (even
  * with surrounding whitespace), whose listeners receive lifecycle events instead. A name typed as
- * plain `string` cannot be checked and is accepted.
+ * plain `string` cannot be checked and is accepted; so is any name in a call that passes the data
+ * type explicitly (`addEventListener<T>(...)`), because TypeScript then no longer infers the name.
  */
 export type SseServerEventName<K extends string = string> =
   TrimWhitespace<K> extends keyof SseLifecycleEventMap ? never : K;
