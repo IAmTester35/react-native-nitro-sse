@@ -24,6 +24,10 @@
       },
       "default": "./lib/module/index.js"
     },
+    "./web": {
+      "types": "./lib/typescript/src/index.web.d.ts",
+      "default": "./lib/module/index.web.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

@@ -1,7 +1,8 @@
 // Checks the built output in lib. Run `yarn prepare` first.
 // 1. Every relative specifier in lib/module is fully specified and names an existing file (strict ESM).
 // 2. The Web entry imports in Node and never reaches the native packages.
-// 3. The package imports by name in Node, as in server-side rendering: `exports` picks the Web entry there.
+// 3. The package and its `/web` subpath import by name in Node, as in server-side rendering: `exports` picks
+//    the Web entry for both.
 // 4. No built file points at a source map: the package does not publish them.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
@@ -108,7 +109,7 @@ try {
 const { name: packageName } = JSON.parse(
   readFileSync(join(root, 'package.json'), 'utf8')
 );
-for (const specifier of [packageName]) {
+for (const specifier of [packageName, `${packageName}/web`]) {
   try {
     const entry = import.meta.resolve(specifier);
     if (entry !== pathToFileURL(join(output, webEntry)).href) {
