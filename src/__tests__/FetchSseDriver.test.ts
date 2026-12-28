@@ -372,7 +372,8 @@ describe('FetchSseDriver', () => {
     await flushMicrotasks();
 
     expect(driver.getState()).toBe('reconnecting');
-    expect(driver.getStats().disconnectReason).toBe('timeout');
+    // The server answered, so this is not a transport timeout (same on iOS and Android)
+    expect(driver.getStats().disconnectReason).toBe('server_error');
 
     const errorEvent = dispatchedEvents.find((e) => e.type === 'error');
     expect(errorEvent).toBeDefined();
@@ -438,6 +439,38 @@ describe('FetchSseDriver', () => {
     await Promise.resolve();
 
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  test('Retry Now aborts a reconnect attempt that is still in flight', async () => {
+    driver.setup({ url: TEST_URL, retryIntervalMs: 1000 });
+
+    // The first attempt fails; later attempts stay pending
+    const signals: AbortSignal[] = [];
+    globalThis.fetch = jest
+      .fn()
+      .mockImplementation((_url: string, init: RequestInit) => {
+        signals.push(init.signal as AbortSignal);
+        return signals.length === 1
+          ? Promise.reject(new Error('Network error'))
+          : new Promise(() => {});
+      });
+
+    driver.start();
+    await flushMicrotasks();
+    // Long enough for the backoff, shorter than the connection timeout
+    jest.advanceTimersByTime(5000);
+    await flushMicrotasks();
+
+    expect(signals).toHaveLength(2);
+    expect(driver.getState()).toBe('reconnecting');
+    expect(signals[1]!.aborted).toBe(false);
+
+    driver.start();
+    await flushMicrotasks();
+
+    expect(signals).toHaveLength(3);
+    expect(signals[1]!.aborted).toBe(true);
+    expect(signals[2]!.aborted).toBe(false);
   });
 
   test('stop() transitions to closed and records disconnectReason as user_stop', async () => {
@@ -2386,6 +2419,41 @@ describe('FetchSseDriver', () => {
       ]);
     });
 
+    test('a system clock change does not make a short session count as stable', async () => {
+      driver.setup({
+        url: TEST_URL,
+        retryIntervalMs: 1000,
+        jitterFactor: 0,
+        minStableConnectionMs: 60000,
+      });
+      const closeStream: (() => void)[] = [];
+      globalThis.fetch = jest.fn().mockImplementation(async () => ({
+        status: 200,
+        headers: new Headers(SSE_HEADERS),
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            closeStream.push(() => controller.close());
+          },
+        }),
+      }));
+
+      const delays: (number | undefined)[] = [];
+      driver.start();
+      for (let i = 0; i < 2; i++) {
+        await flushMicrotasks();
+        expect(driver.getState()).toBe('open');
+        // The wall clock jumps ahead (time sync, manual change) while no time actually passes
+        jest.setSystemTime(Date.now() + 120000);
+        closeStream[i]!();
+        await flushMicrotasks();
+        const delay = driver.getStats().lastReconnectDelayMs;
+        delays.push(delay);
+        jest.advanceTimersByTime(delay ?? 0);
+      }
+
+      expect(delays).toEqual([1000, 2000]);
+    });
+
     test('minStableConnectionMs 0 restores reset-on-open', async () => {
       expect(await reconnectDelays([], { minStableConnectionMs: 0 })).toEqual([
         1000, 1000, 1000,
@@ -2738,6 +2806,37 @@ describe('FetchSseDriver', () => {
         'error(parser_error)',
         'state:failed(parser_error)',
       ]);
+    });
+
+    const failingInterceptor = async (): Promise<Record<string, string>> => {
+      throw new Error('token refresh failed');
+    };
+
+    test.each<[string, Partial<SseConfig>, boolean]>([
+      ['invalid_config', { url: 'ftp://localhost:33333/events' }, false],
+      ['max_reconnect_attempts', { maxReconnectAttempts: 0 }, false],
+      ['interceptor_error', {}, true],
+      ['auth_limit', { maxAuthRetries: 0 }, true],
+    ])(
+      'stats record %s as the last error code',
+      async (reason, overrides, failInterceptor) => {
+        mockResponse(500);
+        await start(
+          overrides,
+          failInterceptor ? failingInterceptor : undefined
+        );
+
+        const stats = driver.getStats();
+        expect(stats.lastErrorCode).toBe(reason);
+        expect(stats.lastErrorTime).toBeDefined();
+      }
+    );
+
+    test('stats do not record an interceptor failure as a disconnect', async () => {
+      await start({ maxAuthRetries: 0 }, failingInterceptor);
+
+      expect(driver.getState()).toBe('failed');
+      expect(driver.getStats().disconnectReason).toBeUndefined();
     });
   });
 

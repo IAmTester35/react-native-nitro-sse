@@ -86,6 +86,17 @@ function describeInvalidHeaders(
   }
 }
 
+/**
+ * Clock for session stability. Monotonic where the platform has one, so a system clock change cannot make
+ * a session look longer or shorter than it was (iOS and Android use monotonic clocks too).
+ */
+function monotonicNowMs(): number {
+  return typeof performance !== 'undefined' &&
+    typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
 function resolveMaxBufferSize(val: unknown): number {
   return typeof val === 'number' && Number.isFinite(val) && val > 0
     ? Math.min(Math.floor(val), HARD_MAX_BUFFER_SIZE)
@@ -339,15 +350,12 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       );
     }
     if (this._isRunning) {
-      // Immediate "Retry Now" if currently in reconnection backoff loop
+      // Immediate "Retry Now": replaces the backoff wait, or the reconnect attempt already in flight
       if (this._state === 'reconnecting') {
-        if (this._reconnectTimer) {
-          clearTimeout(this._reconnectTimer);
-          this._reconnectTimer = undefined;
-        }
         this._reconnectStrategy.reset();
         this._consecutiveAuthErrors = 0;
         this._connectionAttemptVersion++;
+        this._teardownConnection();
         this._establishConnection(
           this._connectionAttemptVersion,
           this._config,
@@ -518,7 +526,6 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
         this._consecutiveAuthErrors++;
         const maxAuthRetries = config.maxAuthRetries ?? 3;
         if (this._consecutiveAuthErrors > maxAuthRetries) {
-          this._disconnectReason = 'server_error';
           this._failAndStop(
             `Auth retry limit reached (${maxAuthRetries}). Stopping.`,
             'auth_limit'
@@ -526,7 +533,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
           return;
         }
 
-        this._recordError('Interceptor Error', undefined);
+        this._recordError('interceptor_error');
         const errorMsg = `Interceptor Error: ${
           err instanceof Error ? err.message : String(err)
         }`;
@@ -657,7 +664,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       this._disconnectReason = isAborted ? 'timeout' : 'network_error';
       // Only the connection timer aborts a live attempt before it opens.
       const reason = isAborted ? 'connect_timeout' : 'network_error';
-      this._recordError(errorMsg, undefined);
+      this._recordError(errorMsg);
       this._queueEvent({ type: 'error', message: errorMsg, reason });
       this._scheduleReconnect(true, reason, undefined, attemptVersion, config);
       return;
@@ -744,7 +751,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
         return;
       }
 
-      this._recordError(`Auth Error (${statusCode})`, String(statusCode));
+      this._recordError(String(statusCode));
       this._queueEvent({
         type: 'error',
         statusCode,
@@ -762,8 +769,8 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       return;
     } else if (statusCode === 408) {
       // 3d. Request Timeout: Recoverable per WHATWG SSE and Native specs
-      this._disconnectReason = 'timeout';
-      this._recordError('HTTP 408', '408');
+      this._disconnectReason = 'server_error';
+      this._recordError('408');
       this._queueEvent({
         type: 'error',
         statusCode: 408,
@@ -784,7 +791,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       const retryAfterHeader = response.headers.get('Retry-After');
       const rawRetryAfterMs = this._parseRetryAfterHeader(retryAfterHeader);
       this._disconnectReason = 'server_error';
-      this._recordError(`HTTP ${statusCode}`, String(statusCode));
+      this._recordError(String(statusCode));
 
       if (rawRetryAfterMs !== undefined) {
         const maxIntervalMs = config.maxRetryIntervalMs ?? 30000;
@@ -858,7 +865,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     } else if (statusCode >= 500) {
       // 3g. Server error: Recoverable
       this._disconnectReason = 'server_error';
-      this._recordError(`Server Error (${statusCode})`, String(statusCode));
+      this._recordError(String(statusCode));
       const bodyPreview = formatErrorBodyPreview(errorBody);
       const errorMsg = bodyPreview
         ? `Server Error (${statusCode}): ${bodyPreview}`
@@ -899,7 +906,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     }
 
     // 4. Connection established successfully
-    this._reconnectStrategy.markSessionOpened(Date.now());
+    this._reconnectStrategy.markSessionOpened(monotonicNowMs());
     this._consecutiveAuthErrors = 0;
     if (this._isReconnecting) {
       this._reconnectCount++;
@@ -956,7 +963,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
         const errorMsg =
           readErr instanceof Error ? readErr.message : 'Read error';
         this._disconnectReason = 'network_error';
-        this._recordError(errorMsg, undefined);
+        this._recordError(errorMsg);
         this._queueEvent({
           type: 'error',
           message: errorMsg,
@@ -1002,7 +1009,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     if (this._isStale(attemptVersion)) return;
 
     // A session that closed before proving stable is backed off like an error, even on a clean EOF.
-    const stable = this._reconnectStrategy.settleSession(Date.now());
+    const stable = this._reconnectStrategy.settleSession(monotonicNowMs());
     const effectiveIsError = isError || !stable;
 
     if (this._reconnectStrategy.hasReachedMaxAttempts()) {
@@ -1060,10 +1067,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     statusCode?: number,
     data?: string
   ): void {
-    this._recordError(
-      message,
-      statusCode !== undefined ? String(statusCode) : undefined
-    );
+    this._recordError(statusCode !== undefined ? String(statusCode) : reason);
     this._queueEvent({
       type: 'error',
       message,
@@ -1299,7 +1303,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       if (!this._isStale(attemptVersion)) {
         this._disconnectReason = 'timeout';
         const errorMsg = 'Read timeout';
-        this._recordError(errorMsg, undefined);
+        this._recordError(errorMsg);
         this._queueEvent({
           type: 'error',
           message: errorMsg,
@@ -1345,9 +1349,13 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     this._flushBatch();
   }
 
-  private _recordError(message: string, code?: string): void {
+  /**
+   * `code` is the HTTP status when the server answered, the transport's own message for a transport
+   * failure, and the `reason` for an error the driver raises itself (same rule on iOS and Android).
+   */
+  private _recordError(code: string): void {
     this._lastErrorTime = Date.now();
-    this._lastErrorCode = code ?? message;
+    this._lastErrorCode = code;
   }
 
   private _parseRetryAfterHeader(value: string | null): number | undefined {
