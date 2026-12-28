@@ -1528,6 +1528,29 @@ describe('NitroSseModule Unit Tests', () => {
       });
 
       it.each([
+        'connectionTimeoutMs',
+        'readTimeoutMs',
+        'batchingIntervalMs',
+        'maxRetryIntervalMs',
+      ])('should clamp %s to the longest delay a timer supports', (name) => {
+        const { validateConfig } = require('../NitroSseClient');
+        const warnSpy = jest
+          .spyOn(console, 'warn')
+          .mockImplementation(() => {});
+        const maxDelay = 2 ** 31 - 1;
+
+        expect(validateConfig({ url: TEST_URL, [name]: maxDelay })[name]).toBe(
+          maxDelay
+        );
+        expect(warnSpy).not.toHaveBeenCalled();
+        expect(
+          validateConfig({ url: TEST_URL, [name]: maxDelay + 1 })[name]
+        ).toBe(maxDelay);
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(name));
+        warnSpy.mockRestore();
+      });
+
+      it.each([
         [-5, 10000, true],
         [NaN, 10000, true],
         [Infinity, 10000, true],

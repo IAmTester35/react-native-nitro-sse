@@ -1,4 +1,8 @@
-import { findLastEventIdHeader, type SseDriver } from './SseDriver';
+import {
+  findLastEventIdHeader,
+  MAX_TIMER_MS,
+  type SseDriver,
+} from './SseDriver';
 import type {
   SseConfig,
   SseDisconnectReason,
@@ -169,8 +173,7 @@ class SseReconnectStrategy {
       1.0 - this._jitterFactor + Math.random() * (2 * this._jitterFactor);
     const delay = base * randomFactor;
 
-    // Minimum floor of 1000ms enforced across all platforms, capped at max 32-bit signed int for timer safety
-    const MAX_TIMER_MS = 2_147_483_647;
+    // Minimum floor of 1000ms enforced across all platforms
     const ms = Number.isFinite(delay) ? delay * 1000.0 : MAX_TIMER_MS;
     return Math.min(Math.max(ms, 1000.0), MAX_TIMER_MS);
   }

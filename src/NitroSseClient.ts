@@ -7,7 +7,11 @@ import type {
   SseStats,
   SseState,
 } from './SseInterface';
-import type { SseDriver, SseDriverFactory } from './SseDriver';
+import {
+  MAX_TIMER_MS,
+  type SseDriver,
+  type SseDriverFactory,
+} from './SseDriver';
 import {
   NitroSseValidationError,
   NitroSseDisposedError,
@@ -118,6 +122,15 @@ function warnInsecureCredentials(
     }
   }
   return false;
+}
+
+/** Limits a delay to what a timer supports on every platform. */
+function clampDelay(name: keyof SseClientOptions, delayMs: number): number {
+  if (delayMs <= MAX_TIMER_MS) return delayMs;
+  devWarn(
+    `[NitroSse] ${name} (${delayMs}) exceeds the longest supported delay. Clamping to ${MAX_TIMER_MS}.`
+  );
+  return MAX_TIMER_MS;
 }
 
 /**
@@ -237,6 +250,10 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
       );
       connectionTimeoutMs = 15000;
     }
+    connectionTimeoutMs = clampDelay(
+      'connectionTimeoutMs',
+      connectionTimeoutMs
+    );
   }
 
   let readTimeoutMs = config.readTimeoutMs;
@@ -247,6 +264,7 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
       );
       readTimeoutMs = 300000;
     }
+    readTimeoutMs = clampDelay('readTimeoutMs', readTimeoutMs);
   }
 
   let batchingIntervalMs = config.batchingIntervalMs;
@@ -257,6 +275,7 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
       );
       batchingIntervalMs = 0;
     }
+    batchingIntervalMs = clampDelay('batchingIntervalMs', batchingIntervalMs);
   }
 
   let maxBufferSize = config.maxBufferSize;
@@ -280,6 +299,7 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
     if (!Number.isFinite(maxRetryIntervalMs) || maxRetryIntervalMs < 0) {
       maxRetryIntervalMs = 30000;
     }
+    maxRetryIntervalMs = clampDelay('maxRetryIntervalMs', maxRetryIntervalMs);
   }
   if (
     retryIntervalMs !== undefined &&

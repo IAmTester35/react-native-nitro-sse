@@ -1,6 +1,9 @@
 import type { NitroSse, SseEvent as WireSseEvent } from './NitroSse.nitro';
 import type { SseConfig, SseEvent, SseState, SseStats } from './SseInterface';
 
+/** The longest delay `setTimeout` supports; a longer one fires at once. OkHttp's timeouts have the same limit. */
+export const MAX_TIMER_MS = 2_147_483_647;
+
 /**
  * Internal execution strategy driving the SSE lifecycle.
  */
