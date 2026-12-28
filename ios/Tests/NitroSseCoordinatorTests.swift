@@ -2303,6 +2303,23 @@ class NitroSseCoordinatorTests: XCTestCase {
         harness.finish()
     }
 
+    func testZeroConnectionTimeoutDoesNotLimitTheInterceptor() {
+        let headers = Promise<[String: String]>()
+        let harness = ReasonHarness(
+            config: reasonConfig().copyWith(connectionTimeoutMs: 0),
+            onBeforeRequest: { Promise.resolved(withResult: headers) }
+        )
+        try! harness.sse.start()
+        harness.dispatcher.executeAllPendingBlocks()
+        harness.dispatcher.executeDelayedBlocks()
+        XCTAssertEqual(harness.trace, ["state:connecting"])
+
+        headers.resolve(withResult: [:])
+        harness.dispatcher.executeAllPendingBlocks()
+        XCTAssertNotNil(harness.eventSource, "The request is sent once the headers arrive")
+        harness.finish()
+    }
+
     /// iOS only: an interceptor failure ends the attempt before `connecting`, so the state stays `reconnecting`.
     func testRestartWhileReconnectingLetsTheSameInterceptorReasonBeReportedAgain() {
         let harness = ReasonHarness(config: reasonConfig(), onBeforeRequest: {

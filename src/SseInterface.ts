@@ -91,6 +91,7 @@ export interface SseConfig {
    * Maximum time (in ms) to wait for the server's response (iOS, Web).
    * Note: On Android it covers only the TCP connect; the TLS handshake and the wait for the response
    * are limited by `readTimeoutMs`.
+   * On all platforms it also limits `onBeforeRequest`, separately. 0 means no limit.
    * @default 15000
    */
   connectionTimeoutMs?: number;

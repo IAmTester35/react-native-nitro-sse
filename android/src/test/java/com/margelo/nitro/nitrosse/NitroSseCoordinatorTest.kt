@@ -2451,6 +2451,19 @@ class NitroSseCoordinatorTest {
     }
 
     @Test
+    fun `zero connection timeout does not limit the interceptor`() {
+        val harness = ReasonHarness(createMockConfig().copy(connectionTimeoutMs = 0.0)) {
+            createResolvedInterceptorPromise(emptyMap())
+        }
+        dispatcher.advanceTimeBy(1)
+        drainLoopers()
+
+        assertEquals(listOf("state:connecting"), harness.trace)
+        assertEquals(1.0, harness.sse.getStats().connectionAttempts, 0.0)
+        harness.finish()
+    }
+
+    @Test
     fun `max reconnect attempts reports max_reconnect_attempts`() {
         val harness = ReasonHarness(createMockConfig().copy(maxReconnectAttempts = 0.0))
         harness.fail(null, createResponse(500, "Internal Server Error"))

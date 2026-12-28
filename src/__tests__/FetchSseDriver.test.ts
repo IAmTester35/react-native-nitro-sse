@@ -2455,6 +2455,18 @@ describe('FetchSseDriver', () => {
       expect(lastError?.statusCode).toBeUndefined();
     });
 
+    test('connectionTimeoutMs: 0 does not limit the interceptor', async () => {
+      mockResponse(200, SSE_HEADERS, createSilentStream);
+      await start(
+        { connectionTimeoutMs: 0 },
+        () => new Promise((resolve) => setTimeout(() => resolve({}), 60_000))
+      );
+      jest.advanceTimersByTime(60_000);
+      await flushMicrotasks();
+
+      expect(trace()).toEqual(['state:connecting', 'state:open', 'open']);
+    });
+
     test('Retry Now carries no reason', async () => {
       mockResponse(500);
       await start();

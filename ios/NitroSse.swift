@@ -471,9 +471,11 @@ extension NitroSse {
         }
     }
 
+    /// 0 means no limit, as for the wait for the server's response.
     private func scheduleInterceptorTimeout(attemptVersion: Int, timeoutMs: Double) {
         self.interceptorTimeoutCancellable?.cancel()
         self.interceptorTimeoutCancellable = nil
+        guard timeoutMs > 0 else { return }
         self.interceptorTimeoutCancellable = dispatcher.asyncAfter(delay: timeoutMs / 1000.0) { [weak self] in
             guard let self = self,
                   self.isRunning,
@@ -501,12 +503,12 @@ extension NitroSse {
         let timeoutMs = capturedConfig.connectionTimeoutMs ?? 15000.0
         scheduleInterceptorTimeout(attemptVersion: attemptVersion, timeoutMs: timeoutMs)
 
+        // A result that comes after the timeout is stale: the timeout has ended the attempt.
         let settleInterceptor: (@escaping (NitroSse) -> Void) -> Void = { [weak self] action in
             self?.dispatcher.async { [weak self] in
                 guard let self = self,
                       self.isRunning,
-                      attemptVersion == self.connectionAttemptVersion,
-                      self.interceptorTimeoutCancellable != nil else {
+                      attemptVersion == self.connectionAttemptVersion else {
                     return
                 }
                 self.interceptorTimeoutCancellable?.cancel()

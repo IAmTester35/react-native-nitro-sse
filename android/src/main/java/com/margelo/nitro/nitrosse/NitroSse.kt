@@ -445,8 +445,9 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         }
         interceptorTimeoutRunnable = timeoutRunnable
 
-        // Enforce timeout guard on JS onBeforeRequest promise to prevent connection hangs
-        sseDispatcher?.postDelayed(timeoutRunnable, timeoutMs)
+        // Enforce timeout guard on JS onBeforeRequest promise to prevent connection hangs.
+        // 0 means no limit, as for OkHttp's connect timeout.
+        if (timeoutMs > 0) sseDispatcher?.postDelayed(timeoutRunnable, timeoutMs)
 
         try {
             // Safe-calls (?.) protect against null/unmocked Promise chains in unit tests and JS bridging.

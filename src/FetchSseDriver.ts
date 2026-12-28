@@ -478,15 +478,20 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
         const timeoutMs = config.connectionTimeoutMs ?? 15000;
         let interceptorTimer: ReturnType<typeof setTimeout> | undefined;
         try {
-          dynamicInterceptorHeaders = await Promise.race([
-            this._onBeforeRequest(),
-            new Promise<Record<string, string>>((_, reject) => {
-              interceptorTimer = setTimeout(
-                () => reject(new Error('onBeforeRequest interceptor timeout')),
-                timeoutMs
-              );
-            }),
-          ]);
+          const pendingHeaders = [this._onBeforeRequest()];
+          // 0 means no limit, as for the wait for the response below
+          if (timeoutMs > 0) {
+            pendingHeaders.push(
+              new Promise((_, reject) => {
+                interceptorTimer = setTimeout(
+                  () =>
+                    reject(new Error('onBeforeRequest interceptor timeout')),
+                  timeoutMs
+                );
+              })
+            );
+          }
+          dynamicInterceptorHeaders = await Promise.race(pendingHeaders);
         } finally {
           if (interceptorTimer !== undefined) {
             clearTimeout(interceptorTimer);
