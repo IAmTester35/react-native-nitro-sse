@@ -30,7 +30,7 @@ private final class LocalStreamServer {
             if case .ready = state { ready.signal() }
         }
         listener.start(queue: queue)
-        XCTAssertEqual(ready.wait(timeout: .now() + 5), .success, "The local server did not start")
+        XCTAssertEqual(ready.wait(timeout: .now() + testWaitTimeout), .success, "The local server did not start")
         return URL(string: "http://127.0.0.1:\(listener.port?.rawValue ?? 0)/events")!
     }
 
@@ -125,10 +125,16 @@ final class NitroSseBackpressureTests: XCTestCase {
         try autoreleasepool { try sse.start() }
     }
 
-    private func wait(until what: String, timeout: TimeInterval = 20, _ condition: () -> Bool) {
-        let deadline = Date().addingTimeInterval(timeout)
+    private func wait(until what: String, _ condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(testWaitTimeout)
         while !autoreleasepool(invoking: condition) {
-            guard Date() < deadline else { return XCTFail("Timed out waiting until \(what)") }
+            guard Date() < deadline else {
+                let state = (try? sse.getState())?.stringValue ?? "none"
+                let error = (try? sse.getStats())?.lastErrorCode ?? "none"
+                return XCTFail(
+                    "Timed out waiting until \(what) (messages: \(messages), state: \(state), last error: \(error))"
+                )
+            }
             Thread.sleep(forTimeInterval: 0.005)
         }
     }
@@ -184,10 +190,12 @@ final class NitroSseBackpressureTests: XCTestCase {
     }
 
     /// URLSession keeps counting its timeout while its delegate queue is suspended.
+    /// The timeout also runs while the backlog fills up, so it must outlast the stalls of a busy machine.
     func testAPauseLongerThanTheReadTimeoutReconnects() throws {
-        try startStream(readTimeoutMs: 1000)
+        let readTimeout: TimeInterval = 5
+        try startStream(readTimeoutMs: readTimeout * 1000)
         waitUntilPaused()
-        Thread.sleep(forTimeInterval: 1)
+        Thread.sleep(forTimeInterval: readTimeout)
         acknowledge(until: "the stream reconnects") { (try? sse.getState()) == .reconnecting }
         XCTAssertEqual(try sse.getStats().lastErrorCode, "NSURLErrorDomain(-1001)")
     }
@@ -203,7 +211,7 @@ final class NitroSseBackpressureTests: XCTestCase {
             XCTAssertNotNil(transport)
         }
         sse.stop()
-        wait(until: "the transport is released", timeout: 5) { transport == nil }
+        wait(until: "the transport is released") { transport == nil }
     }
 
     func testRestartWhilePausedReadsTheNewConnection() throws {

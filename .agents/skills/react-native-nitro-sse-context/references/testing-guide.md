@@ -70,6 +70,7 @@ Because the library interfaces directly with OS-level networking and hardware li
   - `NitroSseCoordinatorTests.swift`: Tests coordination between `SseEventBuffer`, `SseReconnectStrategy`, `SseNetworkMonitor`, and `SseLifecycleManager`.
   - `SseDeliveryGateTests.swift` & `NitroSseBackpressureTests.swift`: Same as on Android. They use a local TCP server, because `MockURLProtocol` cannot show whether reading pauses.
   - `MockSseDispatcher.swift`: Synchronous mock dispatcher to test async logic on main/test threads without thread leaks.
+  - Wait for something that must happen with `testWaitTimeout`, never a short value of your own: CI machines can stall for several seconds. Keep a short wait only for an inverted expectation.
 - **Execution Command**:
   ```bash
   yarn test:ios

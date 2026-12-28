@@ -328,7 +328,7 @@ class NitroSseTests: XCTestCase {
         monitor.start()
         monitor.start()
         
-        wait(for: [expectation], timeout: 2.0)
+        wait(for: [expectation], timeout: testWaitTimeout)
         
         monitor.stop()
     }
@@ -349,11 +349,11 @@ class NitroSseTests: XCTestCase {
         manager.startObserving()
         
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-        wait(for: [bgExpectation], timeout: 1.0)
+        wait(for: [bgExpectation], timeout: testWaitTimeout)
         XCTAssertTrue(manager.isAppInBackground)
         
         NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
-        wait(for: [fgExpectation], timeout: 1.0)
+        wait(for: [fgExpectation], timeout: testWaitTimeout)
         XCTAssertFalse(manager.isAppInBackground)
         
         manager.stopObserving()
@@ -475,7 +475,7 @@ class NitroSseTests: XCTestCase {
         )
         defer { eventSource.stop() }
 
-        wait(for: [firstFailure], timeout: 5.0)
+        wait(for: [firstFailure], timeout: testWaitTimeout)
         wait(for: [duplicateFailure], timeout: 2.5)
         XCTAssertEqual(delegate.failureCount, 1)
     }
@@ -535,7 +535,7 @@ class NitroSseTests: XCTestCase {
             MockURLProtocol.reset()
         }
         
-        wait(for: [exp], timeout: 2.0)
+        wait(for: [exp], timeout: testWaitTimeout)
         
         XCTAssertNotNil(capturedRequest)
         XCTAssertEqual(capturedRequest?.value(forHTTPHeaderField: "Last-Event-ID"), "dynamic-resumed-id")
@@ -558,7 +558,7 @@ class NitroSseTests: XCTestCase {
             XCTAssertTrue(dispatcher.isCurrentDispatcher())
             expectation.fulfill()
         }
-        wait(for: [expectation], timeout: 1.0)
+        wait(for: [expectation], timeout: testWaitTimeout)
     }
     
     func testDispatchQueueDispatcherSyncReentrancyPreventsDeadlock() {
@@ -591,7 +591,7 @@ class NitroSseTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(elapsed, 0.04)
             expectation.fulfill()
         }
-        wait(for: [expectation], timeout: 1.0)
+        wait(for: [expectation], timeout: testWaitTimeout)
     }
 
     func testReconnectStrategyOverflowWithZeroAndNonZeroRetryIntervalNeverReturnsNaN() {
@@ -618,7 +618,8 @@ class NitroSseTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.05)
         let elapsed = NitroSse.monotonicNowMs() - start
         XCTAssertGreaterThanOrEqual(elapsed, 40)
-        XCTAssertLessThan(elapsed, 2000)
+        // Microseconds would be 1000 times as many; a busy machine may sleep for seconds
+        XCTAssertLessThan(elapsed, 40_000)
     }
 
     func testEventBufferCapsOversizedMaxBufferSizeAtPow2_63WithoutTrapping() {

@@ -434,7 +434,7 @@ class NitroSseCoordinatorTests: XCTestCase {
         let config = createMockConfig().copyWith(url: url, headers: staticHeaders)
         try! sse.setup(config: config, onEvent: { _ in }, onBeforeRequest: interceptor)
         try! sse.start()
-        wait(for: [requested], timeout: 3.0)
+        wait(for: [requested], timeout: testWaitTimeout)
         sse.dispose()
 
         lock.lock()
@@ -583,9 +583,9 @@ class NitroSseCoordinatorTests: XCTestCase {
             if closedSecond { secondSessionClosedExp.fulfill() }
         }
         try! sse.start()
-        wait(for: [triggerExp], timeout: 3.0)
+        wait(for: [triggerExp], timeout: testWaitTimeout)
         action(sse)
-        wait(for: [secondSessionClosedExp], timeout: 5.0)
+        wait(for: [secondSessionClosedExp], timeout: testWaitTimeout)
         sse.dispose()
 
         lock.lock()
@@ -1681,7 +1681,7 @@ class NitroSseCoordinatorTests: XCTestCase {
         }, onBeforeRequest: interceptor)
         try! sse.start()
 
-        wait(for: [failedExp], timeout: 5.0)
+        wait(for: [failedExp], timeout: testWaitTimeout)
         XCTAssertEqual(try! sse.getState(), .failed)
         XCTAssertEqual(authHeadersReceived, ["Bearer fresh-1", "Bearer fresh-2"])
 
@@ -1816,7 +1816,7 @@ class NitroSseCoordinatorTests: XCTestCase {
             if done { failExp1.fulfill() }
         }
         try! sse1.start()
-        wait(for: [failExp1], timeout: 3.0)
+        wait(for: [failExp1], timeout: testWaitTimeout)
         XCTAssertEqual(events1.map { $0.type }, [.state, .error, .state])
         let err1 = events1.first { $0.type == .error }
         XCTAssertEqual(err1?.statusCode, 403)
@@ -1883,7 +1883,7 @@ class NitroSseCoordinatorTests: XCTestCase {
             onBeforeRequest: interceptor
         )
         try! sse2.start()
-        wait(for: [second403Exp], timeout: 5.0)
+        wait(for: [second403Exp], timeout: testWaitTimeout)
 
         XCTAssertEqual(authHeaders.prefix(2), ["Bearer token-1", "Bearer token-2"])
         XCTAssertTrue(events2.contains { $0.type == .open })

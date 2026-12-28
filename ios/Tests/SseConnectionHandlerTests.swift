@@ -125,7 +125,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
         
-        wait(for: [exp], timeout: 2.0)
+        wait(for: [exp], timeout: testWaitTimeout)
         
         XCTAssertTrue(delegate.didOpenCalled)
         XCTAssertEqual(delegate.openedResponse?.statusCode, 200)
@@ -164,7 +164,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
         
-        wait(for: [exp], timeout: 2.0)
+        wait(for: [exp], timeout: testWaitTimeout)
         
         XCTAssertTrue(delegate.didFailCalled)
         XCTAssertEqual(delegate.failedResponse?.statusCode, 200)
@@ -203,7 +203,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
         
-        wait(for: [exp], timeout: 2.0)
+        wait(for: [exp], timeout: testWaitTimeout)
         
         XCTAssertTrue(delegate.didFailCalled)
         XCTAssertEqual(delegate.failedResponse?.statusCode, 429)
@@ -242,7 +242,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
         
-        wait(for: [failExp], timeout: 2.0)
+        wait(for: [failExp], timeout: testWaitTimeout)
         
         XCTAssertTrue(delegate.didFailCalled)
         XCTAssertEqual(delegate.failedResponse?.statusCode, 204)
@@ -291,7 +291,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
         
-        wait(for: [messageExp], timeout: 2.0)
+        wait(for: [messageExp], timeout: testWaitTimeout)
         XCTAssertEqual(delegate.receivedMessages.first?.data, "redirected_ok")
     }
 
@@ -325,7 +325,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
 
-        wait(for: [messageExp], timeout: 2.0)
+        wait(for: [messageExp], timeout: testWaitTimeout)
         XCTAssertEqual(delegate.receivedMessages.count, 1)
         XCTAssertEqual(delegate.receivedMessages.first?.data, "hi")
         XCTAssertNil(delegate.receivedMessages.first?.type)
@@ -361,7 +361,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
         
-        wait(for: [failExp], timeout: 2.0)
+        wait(for: [failExp], timeout: testWaitTimeout)
         
         XCTAssertTrue(delegate.didFailCalled)
         XCTAssertFalse(delegate.didOpenCalled)
@@ -402,10 +402,10 @@ final class SseConnectionHandlerTests: XCTestCase {
             weakSource = source
         }
         
-        wait(for: [closeExp], timeout: 2.0)
+        wait(for: [closeExp], timeout: testWaitTimeout)
         
         let start = Date()
-        while weakSource != nil && Date().timeIntervalSince(start) < 2.0 {
+        while weakSource != nil && Date().timeIntervalSince(start) < testWaitTimeout {
             autoreleasepool {
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
             }
@@ -444,7 +444,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
         
-        wait(for: [idExp], timeout: 2.0)
+        wait(for: [idExp], timeout: testWaitTimeout)
         
         XCTAssertTrue(delegate.receivedMessages.isEmpty, "No message should be dispatched when data field is absent")
         XCTAssertEqual(delegate.updatedLastEventIds.last, "sse-cursor-999")
@@ -480,7 +480,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
         
-        wait(for: [idExp], timeout: 2.0)
+        wait(for: [idExp], timeout: testWaitTimeout)
         
         XCTAssertTrue(delegate.receivedMessages.isEmpty)
         XCTAssertEqual(delegate.updatedLastEventIds.count, 1)
@@ -553,7 +553,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
         
-        wait(for: [failExp], timeout: 2.0)
+        wait(for: [failExp], timeout: testWaitTimeout)
         
         XCTAssertFalse(delegate.didOpenCalled, "HTTP 206 must NOT open the SSE stream per WHATWG SSE spec")
         XCTAssertTrue(delegate.didFailCalled, "HTTP 206 must fail the connection")
@@ -597,7 +597,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
         
-        wait(for: [exp], timeout: 2.0)
+        wait(for: [exp], timeout: testWaitTimeout)
         
         XCTAssertEqual(interceptedRequest?.httpMethod, "POST")
         let sentContentType = interceptedRequest?.value(forHTTPHeaderField: "Content-Type")
@@ -702,7 +702,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
 
-        wait(for: [failExp], timeout: 2.0)
+        wait(for: [failExp], timeout: testWaitTimeout)
 
         XCTAssertTrue(delegate.didFailCalled)
         XCTAssertEqual(delegate.failedResponse?.statusCode, 403)
@@ -738,7 +738,7 @@ final class SseConnectionHandlerTests: XCTestCase {
                 protocolClasses: [MockURLProtocol.self]
             )
             defer { source.stop() }
-            wait(for: [failExp], timeout: 2.0)
+            wait(for: [failExp], timeout: testWaitTimeout)
             XCTAssertTrue(delegate.didFailCalled)
             return delegate.failedErrorBody
         }
