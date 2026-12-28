@@ -32,6 +32,11 @@ import {
 /** Stored form of every listener; the public overloads tie each name to the event it receives. */
 type AnyListener = (event: SseEvent) => void;
 
+/** Removes the characters that could end a header early and inject another one. */
+function stripHeaderBreaks(text: string): string {
+  return text.replace(/[\r\n\0]+/g, '');
+}
+
 /**
  * Sanitizes HTTP headers by stripping carriage returns, newlines, null bytes,
  * converting non-string values to strings, and pruning null/undefined values.
@@ -47,11 +52,9 @@ export function sanitizeHeaders(
   const keptNames = new Map<string, string>();
   for (const [key, rawValue] of Object.entries(headers)) {
     if (rawValue === null || rawValue === undefined) continue;
-    const cleanKey = String(key)
-      .replace(/[\r\n\0]+/g, '')
-      .trim();
+    const cleanKey = stripHeaderBreaks(String(key)).trim();
     if (!cleanKey) continue;
-    const cleanVal = String(rawValue).replace(/[\r\n\0]+/g, '');
+    const cleanVal = stripHeaderBreaks(String(rawValue));
     const lowerKey = cleanKey.toLowerCase();
     const earlierKey = keptNames.get(lowerKey);
     if (earlierKey !== undefined) delete clean[earlierKey];
@@ -724,7 +727,8 @@ export class NitroSseClient implements SseClient {
         { received: id }
       );
     }
-    this._driver.setLastProcessedId(id);
+    // The id is sent as a header. An id from the server never contains these characters.
+    this._driver.setLastProcessedId(stripHeaderBreaks(id));
   }
 
   dispose(): void {

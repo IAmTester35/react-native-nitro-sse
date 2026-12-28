@@ -75,6 +75,16 @@ function overlayHeaders(
   return { ...Object.fromEntries(kept), ...overrides };
 }
 
+/**
+ * `text` as a header value that sends its UTF-8 bytes. fetch() takes a byte string: each character stands
+ * for one byte, and any above U+00FF is rejected.
+ */
+function toUtf8HeaderValue(text: string): string {
+  return Array.from(new TextEncoder().encode(text), (byte) =>
+    String.fromCharCode(byte)
+  ).join('');
+}
+
 /** Why the platform refuses to build a request with these headers, or `undefined` if it accepts them. */
 function describeInvalidHeaders(
   headers: Record<string, string>
@@ -551,7 +561,8 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     );
 
     if (this._lastProcessedId) {
-      mergedHeaders['Last-Event-ID'] = this._lastProcessedId;
+      // The id comes from the server, which may use any UTF-8 (WHATWG sends it back encoded as UTF-8).
+      mergedHeaders['Last-Event-ID'] = toUtf8HeaderValue(this._lastProcessedId);
     }
 
     // fetch() rejects a request it cannot build (for example a header value outside Latin-1) with the

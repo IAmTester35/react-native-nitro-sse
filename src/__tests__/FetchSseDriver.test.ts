@@ -586,6 +586,32 @@ describe('FetchSseDriver', () => {
       expect(calls.length).toBeGreaterThanOrEqual(2);
       expect(calls[calls.length - 1][1].headers['Last-Event-ID']).toBe('k-1');
     });
+
+    test('sends a server id outside ASCII as UTF-8 bytes when it reconnects', async () => {
+      createDriver({ url: TEST_URL, jitterFactor: 0 });
+      globalThis.fetch = jest.fn().mockImplementation(async () => ({
+        status: 200,
+        headers: new Headers(SSE_HEADERS),
+        body: createMockStream(['id: msg-\u2192-\u00e9\ndata: x\n\n']),
+      }));
+      driver.start();
+      await flushMicrotasks();
+      jest.advanceTimersByTime(1000);
+      await flushMicrotasks();
+
+      expect(driver.getState()).not.toBe('failed');
+      const calls = (globalThis.fetch as jest.Mock).mock.calls;
+      expect(calls).toHaveLength(2);
+      // A header value is a byte string: each character stands for one byte.
+      const sent = new Headers(calls[1][1].headers).get('Last-Event-ID')!;
+      expect(Buffer.from(sent, 'latin1').toString('utf8')).toBe(
+        'msg-\u2192-\u00e9'
+      );
+      // Messages still carry the id as the server sent it.
+      expect(dispatchedEvents.find((e) => e.type === 'message')).toMatchObject({
+        id: 'msg-\u2192-\u00e9',
+      });
+    });
   });
 
   describe('setHeaders', () => {

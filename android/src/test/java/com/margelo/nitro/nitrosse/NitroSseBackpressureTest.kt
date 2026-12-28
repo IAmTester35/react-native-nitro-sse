@@ -123,6 +123,26 @@ class NitroSseBackpressureTest {
         waitUntil("the stream is closed") { sse.getState() == SseState.CLOSED }
     }
 
+    @Test
+    fun aServerIdOutsideAsciiIsSentBack() {
+        val stream = MockResponse().setHeader("Content-Type", "text/event-stream")
+        repeat(2) { server.enqueue(stream.clone().setBody("id: msg-\u2192-\u00e9\ndata: x\n\n")) }
+        val config = SseConfig(
+            server.url("/events").toString(), HttpMethod.GET, emptyMap(), null, false, 0.0, 1000.0,
+            15000.0, 300000.0, 60000.0, 60000.0, 0.0, 3.0, 3.0, false, null
+        )
+        val restarted = AtomicInteger()
+        sse.setup(config) { events ->
+            if (events.any { it.type == SseEventType.MESSAGE } && restarted.getAndIncrement() == 0) sse.restart()
+            sse.acknowledgeBatch()
+        }
+        sse.start()
+
+        waitUntil("the stream restarts with that id") { server.requestCount == 2 }
+        server.takeRequest()
+        assertEquals("msg-\u2192-\u00e9", server.takeRequest().getHeader("Last-Event-ID"))
+    }
+
     private fun pausedReaders(): Int = Thread.getAllStackTraces().values.count { stack ->
         stack.any { it.className.endsWith("SseDeliveryGate") && it.methodName == "awaitCapacity" }
     }

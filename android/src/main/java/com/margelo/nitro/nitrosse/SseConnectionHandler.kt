@@ -279,8 +279,14 @@ internal class SseConnectionHandler(
                 }
             }
 
-            currentLastId?.let {
-                if (it.isNotEmpty()) requestBuilder.header("Last-Event-ID", it)
+            if (!currentLastId.isNullOrEmpty()) {
+                // The ID comes from the server, which may use any UTF-8; header() accepts ASCII only. OkHttp writes
+                // header values as UTF-8. This call does not check for line breaks: the parser cannot produce them,
+                // and the JS client strips them from an ID the app sets.
+                val headers = requestBuilder.build().headers.newBuilder()
+                    .addUnsafeNonAscii("Last-Event-ID", currentLastId)
+                    .build()
+                requestBuilder.headers(headers)
             }
 
             if (currentConfig.method == HttpMethod.POST) {

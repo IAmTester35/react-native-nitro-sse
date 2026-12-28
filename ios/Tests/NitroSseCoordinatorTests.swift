@@ -1492,6 +1492,17 @@ class NitroSseCoordinatorTests: XCTestCase {
         XCTAssertNil(request.value(forHTTPHeaderField: "Accept-Encoding"), "Accept-Encoding must be stripped to prevent raw compression leaks")
     }
 
+    /// URLSession cuts a header value off at the first character outside Latin-1 and sends the others as one byte.
+    func testLastEventIdOutsideAsciiIsSentAsUtf8Bytes() throws {
+        let id = "msg-\u{2192}-\u{00E9}"
+        let url = URL(string: TEST_URL)!
+        let request = SseConnectionHandler.createRequest(url: url, config: createMockConfig(), lastProcessedId: id)
+
+        let value = try XCTUnwrap(request.value(forHTTPHeaderField: "Last-Event-ID"))
+        let bytes = value.unicodeScalars.compactMap { UInt8(exactly: $0.value) }
+        XCTAssertEqual(String(bytes: bytes, encoding: .utf8), id)
+    }
+
     func testInterceptorResolveAfterTimeoutFiredIsBlockedByTimeoutCancellableGuard() {
         let dispatcher = MockSseDispatcher()
         dispatcher.executeImmediately = false

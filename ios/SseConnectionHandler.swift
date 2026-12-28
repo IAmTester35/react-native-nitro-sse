@@ -479,7 +479,10 @@ enum SseConnectionHandler {
         }
 
         if let lastId = lastProcessedId, !lastId.isEmpty {
-            request.setValue(lastId, forHTTPHeaderField: "Last-Event-ID")
+            // The ID comes from the server, which may use any UTF-8. URLSession sends each character of a header
+            // value as one byte and cuts the value off at the first one above U+00FF, so pass one character per byte.
+            let bytes = String(String.UnicodeScalarView(lastId.utf8.map { Unicode.Scalar($0) }))
+            request.setValue(bytes, forHTTPHeaderField: "Last-Event-ID")
         }
 
         if request.value(forHTTPHeaderField: "Accept") == nil {

@@ -336,6 +336,18 @@ describe('NitroSseModule Unit Tests', () => {
     });
   });
 
+  it('strips line breaks and NUL from the id given to setLastProcessedId', () => {
+    jest.isolateModules(() => {
+      const { createNitroSse } = require('../index');
+      const client = createNitroSse({ url: TEST_URL });
+
+      client.setLastProcessedId('1\r\nX-Injected: 1\0');
+      expect(mockNative.setLastProcessedId).toHaveBeenLastCalledWith(
+        '1X-Injected: 1'
+      );
+    });
+  });
+
   it('should create separate native instances for each factory call', () => {
     jest.isolateModules(() => {
       (NitroModules.createHybridObject as jest.Mock).mockImplementation(() => ({
