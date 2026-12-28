@@ -2620,6 +2620,45 @@ describe('FetchSseDriver', () => {
       }
     );
 
+    test.each<[string, Partial<SseConfig>, boolean]>([
+      ['invalid_config', { url: 'ftp://localhost:33333/events' }, false],
+      ['max_reconnect_attempts', { maxReconnectAttempts: 0 }, false],
+      ['auth_limit', { maxAuthRetries: 0 }, true],
+    ])(
+      'the %s error, which has no HTTP response, has no statusCode key',
+      async (reason, overrides, failInterceptor) => {
+        mockResponse(500);
+        await start(
+          overrides,
+          failInterceptor ? failingInterceptor : undefined
+        );
+
+        const error = dispatchedEvents.find(
+          (e) => e.type === 'error' && e.reason === reason
+        );
+        expect(error).toBeDefined();
+        expect(error).not.toHaveProperty('statusCode');
+      }
+    );
+
+    test.each([401, 403])(
+      'stats record server_error when a %i is retried through the interceptor',
+      async (status) => {
+        mockResponse(status);
+        await start({}, async () => ({}));
+
+        expect(driver.getState()).toBe('reconnecting');
+        expect(driver.getStats().disconnectReason).toBe('server_error');
+      }
+    );
+
+    test('stats record server_error for a null response body', async () => {
+      mockResponse(200, SSE_HEADERS, () => null);
+      await start();
+
+      expect(driver.getStats().disconnectReason).toBe('server_error');
+    });
+
     test('stats do not record an interceptor failure as a disconnect', async () => {
       await start({ maxAuthRetries: 0 }, failingInterceptor);
 

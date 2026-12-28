@@ -673,6 +673,8 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     }
 
     // 3. HTTP Validation Rules matching Native (WHATWG SSE Section 9.1)
+    if (statusCode !== 200) this._disconnectReason = 'server_error';
+
     // 3a. HTTP 200 OK: Content-Type MIME type MUST be text/event-stream
     if (statusCode === 200) {
       const contentType = response.headers.get('Content-Type') ?? '';
@@ -693,7 +695,6 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       }
     } else if (statusCode === 204) {
       // 3b. HTTP 204 No Content is fatal per WHATWG SSE spec
-      this._disconnectReason = 'server_error';
       this._failAndStop(
         'Server sent HTTP 204 No Content. Stopping.',
         'invalid_response',
@@ -707,7 +708,6 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       // 3c. HTTP 401/403 Auth errors
       const maxAuthRetries = config.maxAuthRetries ?? 3;
       if (!this._onBeforeRequest) {
-        this._disconnectReason = 'server_error';
         this._failAndStop(
           `Auth Error (${statusCode}) - No interceptor provided. Stopping.`,
           'auth_error',
@@ -719,7 +719,6 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
 
       this._consecutiveAuthErrors++;
       if (this._consecutiveAuthErrors > maxAuthRetries) {
-        this._disconnectReason = 'server_error';
         this._failAndStop(
           `Auth Error (${statusCode}) - Retry limit reached (${maxAuthRetries}). Stopping.`,
           'auth_limit',
@@ -747,7 +746,6 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       return;
     } else if (statusCode === 408) {
       // 3d. Request Timeout: Recoverable per WHATWG SSE and Native specs
-      this._disconnectReason = 'server_error';
       this._recordError('408');
       this._queueEvent({
         type: 'error',
@@ -768,7 +766,6 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       // 3e. Rate limit / Service unavailable: Honor Retry-After
       const retryAfterHeader = response.headers.get('Retry-After');
       const rawRetryAfterMs = this._parseRetryAfterHeader(retryAfterHeader);
-      this._disconnectReason = 'server_error';
       this._recordError(String(statusCode));
 
       if (rawRetryAfterMs !== undefined) {
@@ -833,7 +830,6 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       return;
     } else if (statusCode >= 400 && statusCode <= 499) {
       // 3f. Fatal client error (e.g. 400 Bad Request, 404 Not Found, 405 Method Not Allowed)
-      this._disconnectReason = 'server_error';
       const bodyPreview = formatErrorBodyPreview(errorBody);
       const fatalMessage = bodyPreview
         ? `Fatal Error (${statusCode}): ${bodyPreview}`
@@ -842,7 +838,6 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       return;
     } else if (statusCode >= 500) {
       // 3g. Server error: Recoverable
-      this._disconnectReason = 'server_error';
       this._recordError(String(statusCode));
       const bodyPreview = formatErrorBodyPreview(errorBody);
       const errorMsg = bodyPreview
@@ -865,7 +860,6 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
       return;
     } else {
       // Any other non-200 status code (e.g. 201 Created, 202, 3xx) is fatal per WHATWG SSE Section 9.1
-      this._disconnectReason = 'server_error';
       this._failAndStop(
         `HTTP ${statusCode} is not a valid SSE response. Stopping.`,
         'invalid_response',
@@ -875,6 +869,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     }
 
     if (!response.body) {
+      this._disconnectReason = 'server_error';
       this._failAndStop(
         'Response body is null. ReadableStream is not supported.',
         'invalid_response',
@@ -1049,7 +1044,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     this._queueEvent({
       type: 'error',
       message,
-      statusCode,
+      ...(statusCode !== undefined ? { statusCode } : {}),
       reason,
       ...(data !== undefined ? { data } : {}),
     });
