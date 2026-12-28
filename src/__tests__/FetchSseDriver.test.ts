@@ -102,6 +102,21 @@ describe('FetchSseDriver', () => {
     });
   }
 
+  test('joins a character whose UTF-8 bytes arrive in different chunks', async () => {
+    const text = 'Tiếng Việt ไทย 👋';
+    const bytes = new TextEncoder().encode(`data: ${text}\n\n`);
+    mockResponse(200, SSE_HEADERS, () =>
+      createRawStream(Array.from(bytes, (byte) => Uint8Array.of(byte)))
+    );
+    createDriver({ url: TEST_URL });
+    driver.start();
+    await flushMicrotasks(bytes.length * 10);
+
+    expect(dispatchedEvents.filter((e) => e.type === 'message')).toEqual([
+      { type: 'message', data: text },
+    ]);
+  });
+
   test('successfully connects, streams chunks, and closes on EOF', async () => {
     const config: SseConfig = {
       url: TEST_URL,
