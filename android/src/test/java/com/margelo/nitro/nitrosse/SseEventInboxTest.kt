@@ -16,8 +16,8 @@ class SseEventInboxTest {
 
     @Test
     fun eventsAddedDuringDeliveryGetANewTask() {
-        lateinit var inbox: SseEventInbox
-        inbox = SseEventInbox { _, event ->
+        lateinit var inbox: SseEventInbox<SseEvent>
+        inbox = SseEventInbox<SseEvent> { _, event ->
             delivered.add(event.data!!)
             if (event.data == "a") {
                 inbox.add("r1", message("c"), dispatcher)
@@ -35,7 +35,7 @@ class SseEventInboxTest {
     /** The first events of a new connection must not run in the old connection's task, ahead of `open`. */
     @Test
     fun aNewConnectionNeverJoinsThePreviousBatch() {
-        val inbox = SseEventInbox { requestId, event -> delivered.add("$requestId:${event.data}") }
+        val inbox = SseEventInbox<SseEvent> { requestId, event -> delivered.add("$requestId:${event.data}") }
 
         inbox.add("r1", message("old"), dispatcher)
         dispatcher.post { delivered.add("r2:open") }
@@ -47,7 +47,7 @@ class SseEventInboxTest {
 
     @Test
     fun clearForgetsTheBatchSoLaterEventsAreStillPosted() {
-        val inbox = SseEventInbox { _, event -> delivered.add(event.data!!) }
+        val inbox = SseEventInbox<SseEvent> { _, event -> delivered.add(event.data!!) }
 
         inbox.add("r1", message("discarded"), dispatcher)
         dispatcher.removeCallbacksAndMessages(null)
@@ -70,7 +70,7 @@ class SseEventInboxTest {
         }
         val total = 50_000
         val done = CountDownLatch(total)
-        val inbox = SseEventInbox { _, event ->
+        val inbox = SseEventInbox<SseEvent> { _, event ->
             delivered.add(event.data!!)
             done.countDown()
         }

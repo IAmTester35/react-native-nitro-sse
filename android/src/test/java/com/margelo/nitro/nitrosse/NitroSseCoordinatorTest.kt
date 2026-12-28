@@ -308,8 +308,9 @@ class NitroSseCoordinatorTest {
         drainLoopers()
     }
 
+    /** The dropped events must be requested again, so `Last-Event-ID` stays at the last delivered one. */
     @Test
-    fun testStopDuringBacklogDropsTheRemainingEvents() {
+    fun testStopDuringBacklogDropsTheRemainingEventsAndTheirIds() {
         val sse = NitroSse(dispatcher)
         val received = mutableListOf<String?>()
         val requestId = startDetached(sse) { events ->
@@ -320,11 +321,16 @@ class NitroSseCoordinatorTest {
             }
         }
 
-        for (i in 0 until 5) sse.connectionDidReceiveMessage("$i", null, "m$i", requestId)
+        for (i in 0 until 5) {
+            sse.connectionDidUpdateLastEventId("$i", requestId)
+            sse.connectionDidReceiveMessage("$i", null, "m$i", requestId)
+        }
         drainLoopers()
 
         assertEquals(listOf("m0", "m1"), received)
         assertEquals(SseState.CLOSED, sse.getState())
+        val lastId = NitroSse::class.java.getDeclaredField("lastProcessedId").apply { isAccessible = true }.get(sse)
+        assertEquals("1", lastId)
     }
 
     @Test
@@ -2603,7 +2609,7 @@ class NitroSseCoordinatorTest {
         val reader = SseEventReader(buffer, initialLastEventId = "42")
         val received = mutableListOf<Pair<String?, String>>()
         val callback = object : SseEventReader.Callback {
-            override fun onEvent(id: String?, type: String?, data: String) {
+            override fun onEvent(id: String?, type: String?, data: String, updatesLastEventId: Boolean) {
                 received.add(id to data)
             }
             override fun onComment(comment: String) {}

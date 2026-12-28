@@ -49,9 +49,11 @@ internal class SseEventReader(
     initialLastEventId: String? = null
 ) {
     interface Callback {
-        fun onEvent(id: String?, type: String?, data: String)
+        /** [updatesLastEventId] is true if this event itself has an `id:` field, rather than an earlier one. */
+        fun onEvent(id: String?, type: String?, data: String, updatesLastEventId: Boolean)
         fun onComment(comment: String)
         fun onRetryChange(retryMs: Long)
+        /** A block that has an `id:` field but no data, and therefore dispatches no event. */
         fun onIdUpdate(id: String?) {}
         fun onLinesParsed(count: Int) {}
     }
@@ -145,10 +147,10 @@ internal class SseEventReader(
     }
 
     private fun handleEmptyLine(linesParsedInEvent: Int, callback: Callback): Boolean {
-        if (idUpdatedInCurrentEvent) {
+        val updatesLastEventId = idUpdatedInCurrentEvent
+        if (updatesLastEventId) {
             lastEventId = lastEventIdBuffer
             idUpdatedInCurrentEvent = false
-            callback.onIdUpdate(lastEventId)
         }
         if (hasData) {
             callback.onLinesParsed(linesParsedInEvent)
@@ -158,9 +160,10 @@ internal class SseEventReader(
             dataBuffer.setLength(0)
             hasData = false
             eventType = null
-            callback.onEvent(id, type, data)
+            callback.onEvent(id, type, data, updatesLastEventId)
             return true
         }
+        if (updatesLastEventId) callback.onIdUpdate(lastEventId)
         // WHATWG SSE: Dispatching an empty event still resets the event type buffer
         eventType = null
         return false

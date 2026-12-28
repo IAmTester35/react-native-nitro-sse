@@ -88,7 +88,7 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
     private var requestInterceptor: (() -> Promise<Promise<Map<String, String>>>)? = null
 
     private lateinit var eventBuffer: SseEventBuffer
-    private val eventInbox = SseEventInbox(::deliverStreamEvent)
+    private val eventInbox = SseEventInbox(::deliverStreamItem)
     private val reconnectStrategy = SseReconnectStrategy()
     private var networkMonitor: SseNetworkMonitor? = null
     private var lifecycleManager: SseLifecycleManager? = null
@@ -635,7 +635,13 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         }
     }
 
-    override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {
+    override fun connectionDidReceiveMessage(
+        id: String?,
+        type: String?,
+        data: String,
+        requestId: String,
+        updatesLastEventId: Boolean
+    ) {
         if (requestId != this@NitroSse.requestId) return
         // Spec-compliant logical byte accounting (UTF-8 payload: data + event + id + comment).
         // Matches iOS (NitroSse.swift) and Web (FetchSseDriver.ts). Raw wire headers/framing
@@ -647,25 +653,30 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             if (requestId != this@NitroSse.requestId) return
             metrics.recordMessage(encodedDataSize, eventTypeSize, System.currentTimeMillis().toDouble())
         }
-        enqueueStreamEvent(
-            requestId,
-            SseEvent(SseEventType.MESSAGE, data, id, type, null, null, null, null, null)
-        )
+        val event = SseEvent(SseEventType.MESSAGE, data, id, type, null, null, null, null, null)
+        enqueueStreamItem(requestId, SseStreamItem(event, updatesLastEventId, id))
     }
 
-    /** Messages and heartbeats share one inbox so that JS receives them in stream order. */
-    private fun enqueueStreamEvent(requestId: String, event: SseEvent) {
+    /** Messages, heartbeats, and ID updates share one inbox so that they take effect in stream order. */
+    private fun enqueueStreamItem(requestId: String, item: SseStreamItem) {
         sseDispatcher?.let {
-            val pausesReader = deliveryGate.received(event)
-            eventInbox.add(requestId, event, it)
+            val pausesReader = item.event != null && deliveryGate.received(item.event)
+            eventInbox.add(requestId, item, it)
             // Reading goes on once JS has processed the backlog, so do not hold it until the batching interval ends.
             if (pausesReader) it.post { eventBuffer.flush() }
         }
     }
 
-    /** Runs on [sseDispatcher]. Checked per event: a listener can stop or restart the stream mid-batch. */
-    private fun deliverStreamEvent(requestId: String, event: SseEvent) {
-        if (requestId != this.requestId) {
+    /** Runs on [sseDispatcher]. Checked per item: a listener can stop or restart the stream mid-batch. */
+    private fun deliverStreamItem(requestId: String, item: SseStreamItem) {
+        // Checked and committed together: from here on this event is delivered, whatever JS does meanwhile.
+        val isCurrent = synchronized(this) {
+            val matches = requestId == this.requestId
+            if (matches && item.updatesLastEventId) commitLastEventId(item.lastEventId)
+            matches
+        }
+        val event = item.event ?: return
+        if (!isCurrent) {
             deliveryGate.dropped(event)
             return
         }
@@ -673,6 +684,15 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             reconnectStrategy.markDataReceived()
         }
         eventBuffer.push(event)
+    }
+
+    /** Must be called with the instance monitor held. */
+    private fun commitLastEventId(id: String?) {
+        val newId = id?.takeIf { it.isNotEmpty() }
+        if (newId != null && newId != lastProcessedId) {
+            metrics.recordLastEventIdBytes(newId.utf8Size())
+        }
+        lastProcessedId = newId
     }
 
     override fun connectionDidReceiveComment(comment: String, requestId: String) {
@@ -683,10 +703,8 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             metrics.recordComment(commentBytes, System.currentTimeMillis().toDouble())
         }
         if (heartbeatEventsEnabled) {
-            enqueueStreamEvent(
-                requestId,
-                SseEvent(SseEventType.HEARTBEAT, null, null, null, comment, null, null, null, null)
-            )
+            val event = SseEvent(SseEventType.HEARTBEAT, null, null, null, comment, null, null, null, null)
+            enqueueStreamItem(requestId, SseStreamItem(event))
         }
     }
 
@@ -704,14 +722,8 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
     }
 
     override fun connectionDidUpdateLastEventId(id: String?, requestId: String) {
-        val newId = if (id.isNullOrEmpty()) null else id
-        synchronized(this@NitroSse) {
-            if (requestId != this@NitroSse.requestId) return
-            if (newId != null && newId != this@NitroSse.lastProcessedId) {
-                metrics.recordLastEventIdBytes(newId.utf8Size())
-            }
-            this@NitroSse.lastProcessedId = newId
-        }
+        if (requestId != this.requestId) return
+        enqueueStreamItem(requestId, SseStreamItem(event = null, updatesLastEventId = true, lastEventId = id))
     }
 
     private fun clearFailedRequestAndReportInspector() {

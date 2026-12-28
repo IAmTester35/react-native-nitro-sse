@@ -42,9 +42,17 @@ interface SseEventSource {
  */
 interface SseConnectionDelegate {
     fun connectionDidOpen(response: Response, requestId: String)
-    fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String)
+    /** [updatesLastEventId] is true if the message itself has an `id:` field, rather than an earlier one. */
+    fun connectionDidReceiveMessage(
+        id: String?,
+        type: String?,
+        data: String,
+        requestId: String,
+        updatesLastEventId: Boolean = false
+    )
     fun connectionDidReceiveComment(comment: String, requestId: String) {}
     fun connectionDidReceiveRetry(retryMs: Long, requestId: String) {}
+    /** The stream changed the last event ID without a message. */
     fun connectionDidUpdateLastEventId(id: String?, requestId: String) {}
     fun connectionDidReceiveDataChunk(decompressedBytes: Long, requestId: String) {}
     fun connectionDidParseLines(count: Int, requestId: String) {}
@@ -147,9 +155,9 @@ internal class RealSseEventSource(
     }
 
     private fun createReaderCallback(): SseEventReader.Callback = object : SseEventReader.Callback {
-        override fun onEvent(id: String?, type: String?, data: String) {
+        override fun onEvent(id: String?, type: String?, data: String, updatesLastEventId: Boolean) {
             if (!isCancelled) {
-                delegate.connectionDidReceiveMessage(id, type, data, requestId)
+                delegate.connectionDidReceiveMessage(id, type, data, requestId, updatesLastEventId)
             }
         }
 

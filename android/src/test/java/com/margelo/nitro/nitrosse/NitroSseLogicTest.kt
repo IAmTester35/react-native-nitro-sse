@@ -465,7 +465,7 @@ class NitroSseLogicTest {
                 didOpen = true
                 latch.countDown()
             }
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {
+            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {
                 receivedData = data
                 latch.countDown()
             }
@@ -503,7 +503,7 @@ class NitroSseLogicTest {
 
         val delegate = object : SseConnectionDelegate {
             override fun connectionDidOpen(response: Response, requestId: String) {}
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
             override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
                 failCalled = true
                 failedThrowable = t
@@ -543,7 +543,7 @@ class NitroSseLogicTest {
 
         val delegate = object : SseConnectionDelegate {
             override fun connectionDidOpen(response: Response, requestId: String) {}
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
             override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
                 failCalled = true
                 failedThrowable = t
@@ -635,7 +635,7 @@ class NitroSseLogicTest {
             var capturedBody: String? = null
             val handler = SseConnectionHandler(object : SseConnectionDelegate {
                 override fun connectionDidOpen(response: Response, requestId: String) {}
-                override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+                override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
                 override fun connectionDidClose(requestId: String) {}
                 override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
                     capturedBody = errorBody
@@ -679,7 +679,7 @@ class NitroSseLogicTest {
         var captured204Body: String? = "sentinel"
         val handler204 = SseConnectionHandler(object : SseConnectionDelegate {
             override fun connectionDidOpen(response: Response, requestId: String) {}
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
             override fun connectionDidClose(requestId: String) {}
             override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
                 captured204Body = errorBody
@@ -727,7 +727,7 @@ class NitroSseLogicTest {
         var capturedLargeBody: String? = null
         val handlerLarge = SseConnectionHandler(object : SseConnectionDelegate {
             override fun connectionDidOpen(response: Response, requestId: String) {}
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
             override fun connectionDidClose(requestId: String) {}
             override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
                 capturedLargeBody = errorBody
@@ -775,7 +775,7 @@ class NitroSseLogicTest {
         var captured500Body: String? = null
         val handler500 = SseConnectionHandler(object : SseConnectionDelegate {
             override fun connectionDidOpen(response: Response, requestId: String) {}
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
             override fun connectionDidClose(requestId: String) {}
             override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
                 captured500Body = errorBody
@@ -828,7 +828,7 @@ class NitroSseLogicTest {
             var captured: String? = "sentinel"
             val handler = SseConnectionHandler(object : SseConnectionDelegate {
                 override fun connectionDidOpen(response: Response, requestId: String) {}
-                override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+                override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
                 override fun connectionDidClose(requestId: String) {}
                 override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
                     captured = errorBody
@@ -902,7 +902,7 @@ class NitroSseLogicTest {
             .build()
         val cancelHandler = SseConnectionHandler(object : SseConnectionDelegate {
             override fun connectionDidOpen(response: Response, requestId: String) {}
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
             override fun connectionDidClose(requestId: String) {}
             override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
                 failInvoked.set(true)
@@ -937,7 +937,7 @@ class NitroSseLogicTest {
             var capturedBody: String? = null
             val handler = SseConnectionHandler(object : SseConnectionDelegate {
                 override fun connectionDidOpen(response: Response, requestId: String) {}
-                override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+                override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
                 override fun connectionDidClose(requestId: String) {}
                 override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
                     capturedStatus = response?.code

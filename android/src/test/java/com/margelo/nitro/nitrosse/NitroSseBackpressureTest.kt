@@ -123,6 +123,32 @@ class NitroSseBackpressureTest {
         waitUntil("the stream is closed") { sse.getState() == SseState.CLOSED }
     }
 
+    /** The reader is ahead of JS, so the restart drops events; the server has to send exactly those again. */
+    @Test
+    fun aRestartDuringABacklogResumesAfterTheLastDeliveredEvent() {
+        val body = Buffer().apply { repeat(500) { writeUtf8("id: ${it + 1}\ndata: x\n\n") } }
+        repeat(2) {
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body.clone()))
+        }
+        val config = SseConfig(
+            server.url("/events").toString(), HttpMethod.GET, emptyMap(), null, false, 0.0, 1000.0,
+            15000.0, 300000.0, 60000.0, 60000.0, 0.0, 3.0, 3.0, false, null
+        )
+        val restarted = AtomicInteger()
+        sse.setup(config) { events ->
+            if (events.any { it.id == "100" } && restarted.getAndIncrement() == 0) {
+                Thread.sleep(500) // lets the reader parse the rest of the body
+                sse.restart()
+            }
+            sse.acknowledgeBatch()
+        }
+        sse.start()
+
+        waitUntil("the stream restarts") { server.requestCount == 2 }
+        server.takeRequest()
+        assertEquals("100", server.takeRequest().getHeader("Last-Event-ID"))
+    }
+
     @Test
     fun aServerIdOutsideAsciiIsSentBack() {
         val stream = MockResponse().setHeader("Content-Type", "text/event-stream")

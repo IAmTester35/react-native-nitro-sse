@@ -20,11 +20,13 @@ class SseEventReaderTest {
         val comments = mutableListOf<String>()
         val retries = mutableListOf<Long>()
         val idUpdates = mutableListOf<String?>()
+        val eventsWithOwnId = mutableListOf<String>()
 
         data class EventRecord(val id: String?, val type: String?, val data: String)
 
-        override fun onEvent(id: String?, type: String?, data: String) {
+        override fun onEvent(id: String?, type: String?, data: String, updatesLastEventId: Boolean) {
             events.add(EventRecord(id, type, data))
+            if (updatesLastEventId) eventsWithOwnId.add(data)
         }
 
         override fun onComment(comment: String) {
@@ -240,6 +242,21 @@ class SseEventReaderTest {
         assertFalse(reader.processNextEvent(callback))
         assertEquals(0, callback.events.size)
         assertEquals(listOf("checkpoint-999"), callback.idUpdates)
+    }
+
+    /** An id is reported once: with its event, or on its own if the block dispatches none. */
+    @Test
+    fun testIdOfAnEventIsReportedWithTheEvent() {
+        val buffer = Buffer()
+        buffer.writeUtf8("id: 1\ndata: own\n\ndata: inherited\n\nid:\ndata: cleared\n\n")
+
+        val reader = SseEventReader(buffer)
+        val callback = RecordingCallback()
+        repeat(3) { assertTrue(reader.processNextEvent(callback)) }
+
+        assertEquals(listOf("1", "1", null), callback.events.map { it.id })
+        assertEquals(listOf("own", "cleared"), callback.eventsWithOwnId)
+        assertTrue(callback.idUpdates.isEmpty())
     }
 
     @Test

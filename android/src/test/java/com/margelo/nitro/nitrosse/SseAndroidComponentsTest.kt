@@ -194,7 +194,7 @@ class SseAndroidComponentsTest {
         var closed = false
         val delegate = object : SseConnectionDelegate {
             override fun connectionDidOpen(response: okhttp3.Response, requestId: String) {}
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
             override fun connectionDidFail(t: Throwable?, response: okhttp3.Response?, errorBody: String?, requestId: String) {
                 failedThrowable = t
             }
