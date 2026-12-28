@@ -34,25 +34,13 @@ internal class SseEventParser {
     private var lastEventIdBuffer: String?
     private var idUpdatedInCurrentEvent: Bool = false
     private var isAtStreamStart: Bool = true
-    /// Set once a resource limit violation (-2002 / -2003) is reported; all further input is ignored
-    /// until `reset()`, mirroring `_aborted` in the TypeScript parser and `SseParserLimitException` on Android.
+    /// Set once a resource limit violation (-2002 / -2003) is reported; all further input is ignored,
+    /// mirroring `_aborted` in the TypeScript parser and `SseParserLimitException` on Android.
     private var isAborted: Bool = false
 
     init(initialLastEventId: String? = nil) {
         self.lastEventId = initialLastEventId
         self.lastEventIdBuffer = initialLastEventId
-    }
-
-    func reset(initialLastEventId: String? = nil) {
-        buffer.removeAll()
-        dataBuffer = ""
-        hasData = false
-        eventType = nil
-        lastEventId = initialLastEventId
-        lastEventIdBuffer = initialLastEventId
-        idUpdatedInCurrentEvent = false
-        isAtStreamStart = true
-        isAborted = false
     }
 
     /// Reports a fatal parser limit violation exactly once and stops all further parsing.

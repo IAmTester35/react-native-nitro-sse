@@ -200,6 +200,31 @@ final class SseFailureClassifierTests: XCTestCase {
         )
     }
 
+    func testClassifyStopsOnEveryClientErrorThatARetryCannotFix() {
+        let policy = SseFailurePolicyInput(
+            hasInterceptor: true,
+            nextAuthAttempt: 1,
+            maxAuthRetries: 3,
+            maxRetryIntervalSeconds: 30,
+            hasOpened: false
+        )
+        for code in [404, 405, 409, 410, 413, 422, 451, 499] {
+            let context = SseFailureClassifier.buildContext(
+                error: NSError(domain: "NitroSse", code: code, userInfo: nil),
+                response: makeHttpResponse(statusCode: code),
+                errorBody: nil
+            )
+            XCTAssertEqual(
+                SseFailureClassifier.classify(context: context, policy: policy),
+                .failAndStop(
+                    message: "Fatal Error (\(code)). Stopping.",
+                    statusCode: Double(code),
+                    reason: .httpError
+                )
+            )
+        }
+    }
+
     func testClassifyAuthDecisions() {
         let resp401 = makeHttpResponse(statusCode: 401)
         let err401 = NSError(domain: "NitroSse", code: 401, userInfo: nil)
@@ -283,7 +308,11 @@ final class SseFailureClassifierTests: XCTestCase {
         let ctx429 = SseFailureClassifier.buildContext(error: err429, response: resp429, errorBody: nil)
         XCTAssertEqual(
             SseFailureClassifier.classify(context: ctx429, policy: policy),
-            .rateLimitBackoff(message: "Rate Limited (429). Retrying with backoff...", statusCode: 429)
+            .transientRetry(
+                message: "Rate Limited (429). Retrying with backoff...",
+                statusCode: 429,
+                reason: .httpError
+            )
         )
 
         // 500 with error body

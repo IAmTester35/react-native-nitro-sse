@@ -15,7 +15,6 @@ Pod::Spec.new do |s|
 
   s.source_files = [
     "ios/*.{h,m,mm,swift}",
-    "cpp/**/*.{h,hpp,cpp}",
   ]
   
   s.public_header_files = [
@@ -25,9 +24,6 @@ Pod::Spec.new do |s|
   s.test_spec 'Tests' do |test_spec|
     test_spec.source_files = 'ios/Tests/**/*.{swift}'
   end
-
-  s.dependency 'React-jsi'
-  s.dependency 'React-callinvoker'
 
   load 'nitrogen/generated/ios/NitroSse+autolinking.rb'
   add_nitrogen_files(s)

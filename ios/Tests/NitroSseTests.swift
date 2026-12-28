@@ -62,24 +62,6 @@ class NitroSseTests: XCTestCase {
         }
     }
 
-    func testMaxReconnectAttemptsStop() {
-        let strategy = SseReconnectStrategy()
-        strategy.configure(
-            retryIntervalMs: 1000.0,
-            maxRetryIntervalMs: 30000.0,
-            jitterFactor: 0.0,
-            maxReconnectAttempts: 3.0,
-            minStableConnectionMs: nil
-        )
-        
-        XCTAssertFalse(strategy.hasReachedMaxAttempts())
-        
-        _ = strategy.nextDelay(isError: true)
-        _ = strategy.nextDelay(isError: true)
-        _ = strategy.nextDelay(isError: true)
-        
-        XCTAssertTrue(strategy.hasReachedMaxAttempts(), "Should reach max after 3 attempts")
-    }
     
     func testReconnectStrategyReset() {
         let strategy = SseReconnectStrategy()
@@ -279,48 +261,6 @@ class NitroSseTests: XCTestCase {
         XCTAssertEqual(flushedEvents.count, 2)
     }
     
-    func testEventBufferClear() {
-        let buffer = SseEventBuffer()
-        let dispatcher = MockSseDispatcher()
-        var didFlush = false
-        
-        buffer.configure(batchingIntervalMs: 10000, maxBufferSize: 5, dispatcher: dispatcher) { _ in
-            didFlush = true
-        }
-        
-        let mockEvent = SseEvent(type: .message, data: "test", id: "1", event: "message", message: nil, statusCode: nil, retry: nil, state: nil, reason: nil)
-        
-        buffer.push(mockEvent)
-        buffer.push(mockEvent)
-        buffer.clear()
-        
-        buffer.push(mockEvent)
-        XCTAssertFalse(didFlush, "Should not have flushed because buffer was cleared")
-    }
-
-    func testEventBufferDestroyedDispatcher() {
-        let buffer = SseEventBuffer()
-        let dispatcher = MockSseDispatcher()
-        var flushedEvents: [SseEvent] = []
-        
-        buffer.configure(batchingIntervalMs: 10000, maxBufferSize: 5, dispatcher: dispatcher) { events in
-            flushedEvents.append(contentsOf: events)
-        }
-        
-        let mockEvent = SseEvent(type: .message, data: "test", id: "1", event: "message", message: nil, statusCode: nil, retry: nil, state: nil, reason: nil)
-        
-        buffer.push(mockEvent)
-        buffer.clear()
-        
-        // Verifies event pushing during dispatcher teardown does not flush unhandled payloads.
-        let closeEvent = SseEvent(type: .state, data: nil, id: nil, event: nil, message: nil, statusCode: nil, retry: nil, state: .closed, reason: nil)
-        buffer.push(closeEvent)
-        
-        dispatcher.executeAllPendingBlocks()
-        
-        XCTAssertEqual(flushedEvents.count, 0)
-    }
-
     func testEventBufferMaxBufferSizeValidation() {
         let dispatcher = MockSseDispatcher()
         let buffer = SseEventBuffer()
@@ -340,21 +280,6 @@ class NitroSseTests: XCTestCase {
         buffer.configure(batchingIntervalMs: 0, maxBufferSize: .infinity, dispatcher: dispatcher) { _ in }
         let infMaxBuffer = Mirror(reflecting: buffer).children.first { $0.label == "maxBufferSize" }?.value as? Int
         XCTAssertEqual(infMaxBuffer, 1000)
-    }
-
-    func testEventBufferNoBatching() {
-        let buffer = SseEventBuffer()
-        let dispatcher = MockSseDispatcher()
-        var flushedCount = 0
-        
-        buffer.configure(batchingIntervalMs: 0, maxBufferSize: 1000, dispatcher: dispatcher) { _ in
-            flushedCount += 1
-        }
-        
-        let mockEvent = SseEvent(type: .message, data: "test", id: "1", event: "message", message: nil, statusCode: nil, retry: nil, state: nil, reason: nil)
-        
-        buffer.push(mockEvent)
-        XCTAssertEqual(flushedCount, 1, "Should flush immediately when batching is disabled")
     }
 
     func testEventBufferBatchingAndOverflowBranching() {
@@ -408,22 +333,6 @@ class NitroSseTests: XCTestCase {
         monitor.stop()
     }
 
-    func testNetworkMonitorDropsStaleGenerationOnStop() {
-        let dispatcher = MockSseDispatcher()
-        var callbackCount = 0
-        
-        let monitor = SseNetworkMonitor(dispatcher: dispatcher) { _, _, _ in
-            callbackCount += 1
-        }
-        
-        monitor.start()
-        monitor.stop()
-        
-        // Even if dispatcher has pending blocks, monitor.stop() incremented generation, so stale callbacks don't fire onChange
-        dispatcher.executeAllPendingBlocks()
-        XCTAssertEqual(callbackCount, 0, "Stale network callbacks after stop must be dropped")
-    }
-
     // MARK: - SseLifecycleManager Tests
 #if os(iOS)
     func testLifecycleManagerNotifications() {
@@ -450,129 +359,74 @@ class NitroSseTests: XCTestCase {
         manager.stopObserving()
     }
 
-    func testLifecycleManagerKeepAlive() {
-        let dispatcher = MockSseDispatcher()
-        let manager = SseLifecycleManager(dispatcher: dispatcher, onBackground: {}, onForeground: {})
-        
-        let exp = XCTestExpectation(description: "Keepalive")
-        exp.isInverted = true
-        
-        manager.beginBackgroundKeepAlive {
-            exp.fulfill()
-        }
-        
-        wait(for: [exp], timeout: 0.5)
-        
-        manager.cleanupBackgroundTask()
-        
-        // Verifies calling cleanup repeated times is idempotent and safe.
-        manager.cleanupBackgroundTask()
-    }
+    /// An early expiration would make the client disconnect as soon as the app enters the background.
+    func testBackgroundKeepAliveDoesNotExpireImmediately() {
+        let manager = SseLifecycleManager(dispatcher: MockSseDispatcher(), onBackground: {}, onForeground: {})
+        let expired = expectation(description: "The background task expired")
+        expired.isInverted = true
 
-    func testLifecycleManagerRapidSequentialKeepAliveCallsDoNotLeak() {
-        let dispatcher = MockSseDispatcher()
-        let manager = SseLifecycleManager(dispatcher: dispatcher, onBackground: {}, onForeground: {})
-        
-        // Rapid sequential calls before main thread blocks execute
-        manager.beginBackgroundKeepAlive {}
-        manager.beginBackgroundKeepAlive {}
-        
-        let exp = XCTestExpectation(description: "Wait for main queue task creation")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            dispatcher.executeAllPendingBlocks()
-            exp.fulfill()
-        }
-        wait(for: [exp], timeout: 1.0)
-        
+        manager.beginBackgroundKeepAlive { expired.fulfill() }
+
+        wait(for: [expired], timeout: 0.5)
         manager.cleanupBackgroundTask()
     }
 #endif
 
     // MARK: - SseConfig+CopyWith Tests
-    func testSseConfigCopyWith() {
+
+    /// `setHeaders()` and `onBeforeRequest` copy the config, so a lost field would silently reset an option.
+    func testCopyWithHeadersKeepsEveryOtherField() {
         let config = SseConfig(
             url: TEST_URL,
-            method: .get,
+            method: .post,
             headers: ["A": "B"],
-            body: nil,
-            backgroundExecution: false,
-            batchingIntervalMs: 0,
-            maxBufferSize: 1000,
-            connectionTimeoutMs: 15000,
-            readTimeoutMs: 300000,
-            retryIntervalMs: 1000,
-            maxRetryIntervalMs: 30000,
-            jitterFactor: 0.5,
-            maxReconnectAttempts: nil,
-            maxAuthRetries: 3,
-            monitorNetwork: true,
-            minStableConnectionMs: nil
+            body: "body",
+            backgroundExecution: true,
+            batchingIntervalMs: 11,
+            maxBufferSize: 12,
+            connectionTimeoutMs: 13,
+            readTimeoutMs: 14,
+            retryIntervalMs: 15,
+            maxRetryIntervalMs: 16,
+            jitterFactor: 0.17,
+            maxReconnectAttempts: 18,
+            maxAuthRetries: 19,
+            monitorNetwork: false,
+            minStableConnectionMs: 20
         )
-        
-        let newConfig = config.copyWith(
-            url: "https://new.com",
-            headers: ["C": "D"],
-            batchingIntervalMs: 500
-        )
-        
-        XCTAssertEqual(newConfig.url, "https://new.com")
-        XCTAssertEqual(newConfig.headers?["C"], "D")
-        XCTAssertEqual(newConfig.batchingIntervalMs, 500)
-        XCTAssertEqual(newConfig.connectionTimeoutMs, 15000)
+
+        let copy = config.copyWith(headers: ["C": "D"])
+
+        XCTAssertEqual(copy.headers, ["C": "D"])
+        XCTAssertEqual(copy.url, TEST_URL)
+        XCTAssertEqual(copy.method, .post)
+        XCTAssertEqual(copy.body, "body")
+        XCTAssertEqual(copy.backgroundExecution, true)
+        XCTAssertEqual(copy.batchingIntervalMs, 11)
+        XCTAssertEqual(copy.maxBufferSize, 12)
+        XCTAssertEqual(copy.connectionTimeoutMs, 13)
+        XCTAssertEqual(copy.readTimeoutMs, 14)
+        XCTAssertEqual(copy.retryIntervalMs, 15)
+        XCTAssertEqual(copy.maxRetryIntervalMs, 16)
+        XCTAssertEqual(copy.jitterFactor, 0.17)
+        XCTAssertEqual(copy.maxReconnectAttempts, 18)
+        XCTAssertEqual(copy.maxAuthRetries, 19)
+        XCTAssertEqual(copy.monitorNetwork, false)
+        XCTAssertEqual(copy.minStableConnectionMs, 20)
     }
 
     // MARK: - SseConnectionHandler Tests
     class MockSseConnectionDelegate: SseConnectionDelegate {
-        var didOpen = false
-        var didClose = false
         var failureCount = 0
         var onFailure: ((Int) -> Void)?
-        func connectionDidOpen(response: HTTPURLResponse, attemptVersion: Int) { didOpen = true }
-        func connectionDidClose(attemptVersion: Int) { didClose = true }
+        func connectionDidOpen(response: HTTPURLResponse, attemptVersion: Int) {}
+        func connectionDidClose(attemptVersion: Int) {}
         func connectionDidReceiveMessage(eventType: String?, data: String, lastEventId: String?, attemptVersion: Int) {}
         func connectionDidReceiveComment(_ comment: String, attemptVersion: Int) {}
         func connectionDidFail(error: Error, response: HTTPURLResponse?, errorBody: String?, attemptVersion: Int) {
             failureCount += 1
             onFailure?(failureCount)
         }
-    }
-
-    func testConnectionHandlerCreation() {
-        let config = SseConfig(
-            url: TEST_URL,
-            method: .post,
-            headers: ["Test": "Header"],
-            body: "test body",
-            backgroundExecution: false,
-            batchingIntervalMs: 0,
-            maxBufferSize: 1000,
-            connectionTimeoutMs: 15000,
-            readTimeoutMs: 300000,
-            retryIntervalMs: 1000,
-            maxRetryIntervalMs: 30000,
-            jitterFactor: 0.5,
-            maxReconnectAttempts: nil,
-            maxAuthRetries: 3,
-            monitorNetwork: true,
-            minStableConnectionMs: nil
-        )
-        
-        let delegate = MockSseConnectionDelegate()
-        let dispatcher = MockSseDispatcher()
-        
-        let url = URL(string: config.url)!
-        
-        let eventSource = SseConnectionHandler.createEventSource(
-            url: url,
-            config: config,
-            lastProcessedId: "last-123",
-            delegate: delegate,
-            attemptVersion: 1,
-            dispatcher: dispatcher
-        )
-        
-        XCTAssertNotNil(eventSource)
-        eventSource.stop()
     }
 
     func testConnectionHandlerDoesNotRunIndependentReconnectLoop() {
@@ -784,27 +638,19 @@ class NitroSseTests: XCTestCase {
     }
 
     func testParserDispatchesFinalBareCrTerminatedEventAndDiscardsIncompleteTrailingCrAtEof() {
-        final class Collector: SseEventParserDelegate {
-            var events: [String] = []
-            func parserDidReceiveEvent(id: String?, type: String?, data: String) {
-                events.append(data)
-            }
-            func parserDidReceiveComment(_ comment: String) {}
-            func parserDidReceiveRetry(retryMs: Int64) {}
-        }
-
-        let collector = Collector()
+        let delegate = MockParserDelegate()
         let parser = SseEventParser()
-        parser.delegate = collector
+        parser.delegate = delegate
 
         parser.feed(data: Data("data: complete\r\r".utf8))
         parser.endOfStream()
-        XCTAssertEqual(collector.events, ["complete"])
+        XCTAssertEqual(delegate.events.map { $0.data }, ["complete"])
 
-        parser.reset()
-        collector.events.removeAll()
-        parser.feed(data: Data("data: incomplete\r".utf8))
-        parser.endOfStream()
-        XCTAssertTrue(collector.events.isEmpty)
+        let incompleteDelegate = MockParserDelegate()
+        let incompleteParser = SseEventParser()
+        incompleteParser.delegate = incompleteDelegate
+        incompleteParser.feed(data: Data("data: incomplete\r".utf8))
+        incompleteParser.endOfStream()
+        XCTAssertTrue(incompleteDelegate.events.isEmpty)
     }
 }

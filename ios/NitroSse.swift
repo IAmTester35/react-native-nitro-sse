@@ -1,6 +1,5 @@
 import Foundation
 import NitroModules
-import Network
 
 /// NitroSse implements a high-performance SSE client for iOS using native Foundation URLSession.
 ///
@@ -26,7 +25,8 @@ class NitroSse: HybridNitroSseSpec {
         super.init()
     }
 
-    internal init(dispatcher: SseDispatcher, protocolClasses: [AnyClass]? = nil) {
+    /// For tests. `protocolClasses` has no default, so a test cannot reach the network by accident; `nil` allows it.
+    internal init(dispatcher: SseDispatcher, protocolClasses: [AnyClass]?) {
         self.dispatcher = dispatcher
         self.protocolClasses = protocolClasses
         super.init()
@@ -597,7 +597,7 @@ extension NitroSse {
         self.finishActiveRequestInspector()
 
         let request = SseConnectionHandler.createRequest(url: url, config: config, lastProcessedId: lastProcessedId)
-        self.requestId = NitroSseNetworkInspector.reportRequestStart(request, encodedDataLength: 0)
+        self.requestId = NitroSseNetworkInspector.reportRequestStart(request)
 
         self.eventSource = SseConnectionHandler.createEventSource(
             url: url,
@@ -729,7 +729,6 @@ extension NitroSse: SseConnectionDelegate {
 
         NitroSseNetworkInspector.reportResponseStart(
             self.requestId,
-            url: response.url?.absoluteString ?? self.config?.url,
             response: response,
             statusCode: response.statusCode,
             headers: response.stringHeaders
@@ -931,9 +930,6 @@ extension NitroSse: SseConnectionDelegate {
                 fixedDelay: delaySeconds,
                 attemptVersion: attemptVersion
             )
-        case let .rateLimitBackoff(message, statusCode):
-            pushErrorEvent(message: message, statusCode: statusCode, reason: reason, data: errorBody)
-            self.scheduleAutomaticReconnect(isError: true, reason: reason, attemptVersion: attemptVersion)
         case let .transientRetry(message, statusCode, _):
             pushErrorEvent(message: message, statusCode: statusCode, reason: reason, data: errorBody)
             self.scheduleAutomaticReconnect(isError: true, reason: reason, attemptVersion: attemptVersion)
@@ -965,16 +961,15 @@ extension NitroSse: SseConnectionDelegate {
 
     private func reportFailureToInspector(response: HTTPURLResponse?, httpStatusCode: Int?) {
         // Only report response start if an actual HTTP error response arrived (200 is reported in connectionDidOpen)
-        if let http = httpStatusCode {
+        if let response = response, let http = httpStatusCode {
             NitroSseNetworkInspector.reportResponseStart(
                 self.requestId,
-                url: response?.url?.absoluteString ?? self.config?.url,
                 response: response,
                 statusCode: http,
-                headers: response?.stringHeaders ?? [:]
+                headers: response.stringHeaders
             )
         }
-        NitroSseNetworkInspector.reportRequestFailed(self.requestId, cancelled: false)
+        NitroSseNetworkInspector.reportRequestFailed(self.requestId)
         self.requestId = nil
     }
 }

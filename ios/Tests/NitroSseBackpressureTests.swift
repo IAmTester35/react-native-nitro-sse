@@ -65,6 +65,8 @@ private final class LocalStreamServer {
 final class NitroSseBackpressureTests: XCTestCase {
     private static let eventSize = 100 * 1024
     private static let eventCount = 640
+    /// Events that fill the backlog.
+    private static let limit = SseDeliveryGate.highWaterMark / eventSize
 
     private var server: LocalStreamServer!
     private var sse: NitroSse!
@@ -81,10 +83,19 @@ final class NitroSseBackpressureTests: XCTestCase {
         super.tearDown()
     }
 
+    /// The shipped queue has `.utility` priority, which a busy machine can starve for seconds. These tests check what
+    /// happens when reading pauses, not how fast events are parsed, so they use a priority that keeps running.
+    private static func makeDispatcher() -> SseDispatchQueueDispatcher {
+        let queue = DispatchQueue(label: "com.margelo.nitro.sse.test.backpressure", qos: .userInitiated)
+        let key = DispatchSpecificKey<Void>()
+        queue.setSpecific(key: key, value: ())
+        return SseDispatchQueueDispatcher(queue: queue, queueKey: key)
+    }
+
     private func startStream(batchingIntervalMs: Double = 0, readTimeoutMs: Double = 300000) throws {
         server = try LocalStreamServer(eventSize: Self.eventSize, eventCount: Self.eventCount)
         let url = server.start()
-        sse = NitroSse()
+        sse = NitroSse(dispatcher: Self.makeDispatcher(), protocolClasses: nil)
         let config = SseConfig(
             url: url.absoluteString,
             method: .get,
@@ -122,9 +133,9 @@ final class NitroSseBackpressureTests: XCTestCase {
         }
     }
 
-    /// Waits until neither side makes progress for `quiet` seconds.
-    private func waitUntilQuiet(_ quiet: TimeInterval = 1) {
-        wait(until: "the stream delivers") { messages > 0 }
+    /// Waits until enough events arrived to pause reading, then until neither side makes progress for `quiet` seconds.
+    private func waitUntilPaused(_ quiet: TimeInterval = 1) {
+        wait(until: "the backlog reaches the limit") { messages > Self.limit - 5 }
         var before = (-1, -1)
         while before != (messages, server.sentEvents) {
             before = (messages, server.sentEvents)
@@ -133,12 +144,10 @@ final class NitroSseBackpressureTests: XCTestCase {
     }
 
     private func assertPausedNearLimit() throws {
-        waitUntilQuiet()
-        let limit = SseDeliveryGate.highWaterMark / Self.eventSize
+        waitUntilPaused()
         // Data already on its way from URLSession is still parsed after the pause.
-        XCTAssertGreaterThan(messages, limit - 5)
-        XCTAssertLessThan(messages, limit + 60)
-        XCTAssertLessThan(server.sentEvents, limit + 200, "The server must be held back, not buffered in the app")
+        XCTAssertLessThan(messages, Self.limit + 60)
+        XCTAssertLessThan(server.sentEvents, Self.limit + 200, "The server must be held back, not buffered in the app")
         XCTAssertEqual(try sse.getState(), .open, "Reading is paused, not disconnected")
     }
 
@@ -177,7 +186,7 @@ final class NitroSseBackpressureTests: XCTestCase {
     /// URLSession keeps counting its timeout while its delegate queue is suspended.
     func testAPauseLongerThanTheReadTimeoutReconnects() throws {
         try startStream(readTimeoutMs: 1000)
-        waitUntilQuiet()
+        waitUntilPaused()
         Thread.sleep(forTimeInterval: 1)
         acknowledge(until: "the stream reconnects") { (try? sse.getState()) == .reconnecting }
         XCTAssertEqual(try sse.getStats().lastErrorCode, "NSURLErrorDomain(-1001)")

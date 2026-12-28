@@ -136,9 +136,7 @@ class SseReconnectStrategy {
 
     /// Parses `Retry-After` HTTP headers per RFC 7231 (integer seconds or RFC 1123 date).
     static func extractRetryAfterSeconds(from response: HTTPURLResponse) -> TimeInterval? {
-        let headerValue = response.value(forHTTPHeaderField: "Retry-After") ??
-            (response.allHeaderFields["Retry-After"] as? String)
-        guard let retryAfterHeader = headerValue else { return nil }
+        guard let retryAfterHeader = response.value(forHTTPHeaderField: "Retry-After") else { return nil }
         return parseRetryAfterHeader(retryAfterHeader)
     }
 

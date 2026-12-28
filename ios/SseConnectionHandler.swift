@@ -273,8 +273,7 @@ extension RealSseEventSource: URLSessionDataDelegate {
         }
 
         // Validate Content-Type: exact MIME type before parameters must match text/event-stream
-        let contentType = httpResponse.value(forHTTPHeaderField: "Content-Type") ??
-            (httpResponse.allHeaderFields["Content-Type"] as? String) ?? ""
+        let contentType = httpResponse.value(forHTTPHeaderField: "Content-Type") ?? ""
         guard SseFailureClassifier.isEventStreamMimeType(contentType) else {
             let error = NSError(
                 domain: nitroSseErrorDomain,
@@ -289,8 +288,7 @@ extension RealSseEventSource: URLSessionDataDelegate {
             return
         }
 
-        let contentEncoding = httpResponse.value(forHTTPHeaderField: "Content-Encoding") ??
-            (httpResponse.allHeaderFields["Content-Encoding"] as? String) ?? ""
+        let contentEncoding = httpResponse.value(forHTTPHeaderField: "Content-Encoding") ?? ""
         if contentEncoding.lowercased().contains("gzip") {
             self.isGzip = true
         }

@@ -53,7 +53,6 @@ internal enum SseFailureDecision: Equatable {
     case authLimitReached(message: String, statusCode: Double)
     case authRetry(message: String, statusCode: Double)
     case retryAfter(message: String, statusCode: Double, delaySeconds: TimeInterval)
-    case rateLimitBackoff(message: String, statusCode: Double)
     case transientRetry(message: String, statusCode: Double?, reason: SseEventReason)
 
     /// Reason carried by the `error` event and the `state` event that follows it.
@@ -65,7 +64,7 @@ internal enum SseFailureDecision: Equatable {
             return .authLimit
         case .authRetry:
             return .authError
-        case .retryAfter, .rateLimitBackoff:
+        case .retryAfter:
             return .httpError
         }
     }
@@ -99,8 +98,7 @@ internal enum SseFailureClassifier {
         guard let resp = response, (200..<300).contains(resp.statusCode) else {
             return false
         }
-        let rawContentType = resp.value(forHTTPHeaderField: "Content-Type") ??
-            (resp.allHeaderFields["Content-Type"] as? String) ?? ""
+        let rawContentType = resp.value(forHTTPHeaderField: "Content-Type") ?? ""
         return !isEventStreamMimeType(rawContentType)
     }
 
@@ -258,9 +256,10 @@ internal enum SseFailureClassifier {
         }
         // HTTP 429 without Retry-After: Fallback to exponential backoff as rate limits are recoverable.
         if context.httpStatusCode == 429 {
-            return .rateLimitBackoff(
+            return .transientRetry(
                 message: "Rate Limited (429). Retrying with backoff...",
-                statusCode: 429
+                statusCode: 429,
+                reason: .httpError
             )
         }
         return nil
