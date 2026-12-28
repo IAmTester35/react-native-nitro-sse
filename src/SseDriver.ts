@@ -60,6 +60,7 @@ function toSseEvent(wire: WireSseEvent): SseEvent {
  */
 export class NativeDriver implements SseDriver {
   private _dispatchEvents: (events: SseEvent[]) => void = () => {};
+  private _isDisposed = false;
 
   constructor(private _native: NitroSse) {}
 
@@ -76,7 +77,12 @@ export class NativeDriver implements SseDriver {
       for (let i = 0; i < events.length; i++) {
         converted[i] = toSseEvent(events[i]!);
       }
-      this._dispatchEvents(converted);
+      try {
+        this._dispatchEvents(converted);
+      } finally {
+        // A disposed HybridObject throws on every call, and a listener may have disposed it
+        if (!this._isDisposed) this._native.acknowledgeBatch();
+      }
     };
     if (onBeforeRequest !== undefined) {
       this._native.setup(config, onEvent, onBeforeRequest);
@@ -125,6 +131,7 @@ export class NativeDriver implements SseDriver {
     // Note: dispose() is a built-in method provided by the HybridObject base class in react-native-nitro-modules
     // (registered on the JSI prototype via HybridObject::loadHybridMethods in C++). It forwards to native
     // dispose() implementations (NitroSse.swift and NitroSse.kt) without needing to be re-declared in NitroSse.nitro.ts.
+    this._isDisposed = true;
     if (typeof this._native.dispose === 'function') {
       this._native.dispose();
     }

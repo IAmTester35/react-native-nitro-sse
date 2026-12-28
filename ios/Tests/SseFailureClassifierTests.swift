@@ -119,6 +119,20 @@ final class SseFailureClassifierTests: XCTestCase {
         )
     }
 
+    /// A response that is not an event stream is the server's doing, whatever its status (same on Web and Android).
+    func testDisconnectCategoryOfNonStreamResponsesIsServerError() {
+        for status in [201, 202, 304] {
+            let error = NSError(domain: "NitroSse", code: status, userInfo: nil)
+            let response = makeHttpResponse(statusCode: status, headers: ["Content-Type": "text/event-stream"])
+            let context = SseFailureClassifier.buildContext(error: error, response: response, errorBody: nil)
+            XCTAssertEqual(
+                SseFailureClassifier.disconnectCategory(for: context, hasAttemptParseError: false),
+                .serverError,
+                "HTTP \(status)"
+            )
+        }
+    }
+
     func testClassifyTerminalFailures() {
         let defaultPolicy = SseFailurePolicyInput(
             hasInterceptor: false,

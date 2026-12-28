@@ -144,8 +144,8 @@ internal object SseFailureClassifier {
         )
 
     fun disconnectReason(context: SseFailureContext): SseDisconnectReason = when {
-        context.statusCode >= SseHttpStatus.BAD_REQUEST ||
-            context.statusCode == SseHttpStatus.NO_CONTENT ||
+        // Every response that is not a 200 is the server's doing; a 200 is a stream that failed later.
+        (context.statusCode != SseHttpStatus.UNKNOWN && context.statusCode != SseHttpStatus.OK) ||
             context.isInvalidContentType -> SseDisconnectReason.SERVER_ERROR
         context.isParserLimit -> SseDisconnectReason.PARSER_ERROR
         context.isTimeout -> SseDisconnectReason.TIMEOUT

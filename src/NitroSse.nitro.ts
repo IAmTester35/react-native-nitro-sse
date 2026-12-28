@@ -81,6 +81,12 @@ export interface NitroSse
   setHeartbeatEventsEnabled(enabled: boolean): void;
 
   /**
+   * Tells native that JS has finished with one `onEvent` batch; call exactly once per batch. Native stops
+   * reading the network while too much event data is waiting for JS, and resumes as batches are acknowledged.
+   */
+  acknowledgeBatch(): void;
+
+  /**
    * Get connection statistics.
    */
   getStats(): SseStats;

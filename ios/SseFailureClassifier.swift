@@ -129,9 +129,8 @@ internal enum SseFailureClassifier {
         if context.isParserLimit || hasAttemptParseError {
             return .parserError
         }
-        if context.isInvalidContentType ||
-            context.httpStatusCode == 204 ||
-            (context.httpStatusCode ?? 0) >= 400 {
+        // `httpStatusCode` is set for every response that is not a 200: all of them are the server's doing.
+        if context.isInvalidContentType || context.httpStatusCode != nil {
             return .serverError
         }
         if context.isTimeout {

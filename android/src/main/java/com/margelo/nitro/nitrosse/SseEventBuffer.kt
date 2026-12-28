@@ -110,7 +110,11 @@ class SseEventBuffer(
 
     @Suppress("TooGenericExceptionCaught")
     fun flush() {
-        dispatcher?.removeCallbacks(flushRunnable)
+        // removeCallbacks() scans the whole dispatcher queue, so skip it when no flush is scheduled: without
+        // batching this runs once per event.
+        if (isFlushPending.get()) {
+            dispatcher?.removeCallbacks(flushRunnable)
+        }
         val eventsToEmit: Array<SseEvent>
         synchronized(eventBuffer) {
             if (eventBuffer.isEmpty()) {

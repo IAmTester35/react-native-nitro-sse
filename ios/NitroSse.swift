@@ -71,6 +71,7 @@ class NitroSse: HybridNitroSseSpec {
     // MARK: - Collaborators
 
     private let eventBuffer = SseEventBuffer()
+    private let deliveryGate = SseDeliveryGate()
     private let reconnectStrategy = SseReconnectStrategy()
     private var networkMonitor: SseNetworkMonitor?
     private var lifecycleManager: SseLifecycleManager?
@@ -89,6 +90,7 @@ class NitroSse: HybridNitroSseSpec {
             self.config = nil
             self.eventBuffer.clearCallback()
             self.eventBuffer.clear()
+            self.deliveryGate.reset()
             self.networkMonitor?.stop()
             self.networkMonitor = nil
             // Serialized on dispatcher to prevent race conditions with background execution
@@ -132,7 +134,10 @@ class NitroSse: HybridNitroSseSpec {
                 batchingIntervalMs: config.batchingIntervalMs ?? 0,
                 maxBufferSize: config.maxBufferSize ?? 1000,
                 dispatcher: self.dispatcher,
-                onFlush: onEvent
+                onFlush: { [deliveryGate = self.deliveryGate] events in
+                    deliveryGate.batchSent(events)
+                    onEvent(events)
+                }
             )
 
             self.reconnectStrategy.configure(
@@ -180,6 +185,14 @@ class NitroSse: HybridNitroSseSpec {
     func setHeartbeatEventsEnabled(enabled: Bool) {
         dispatcher.async {
             self.heartbeatEventsEnabled = enabled
+        }
+    }
+
+    /// Called on the JS thread after it has processed one `onEvent` batch.
+    func acknowledgeBatch() {
+        guard deliveryGate.batchDelivered() else { return }
+        dispatcher.async {
+            self.eventSource?.resumeReading()
         }
     }
 
@@ -408,6 +421,10 @@ extension NitroSse {
             self.reconnectStrategy.reset()
         }
         self.connectionAttemptVersion += 1
+        // start() while reconnecting ("Retry Now") can replace an attempt that is still in flight.
+        self.eventSource?.stop()
+        self.eventSource = nil
+        self.finishActiveRequestInspector()
         self.updateState(state)
         self.establishConnection(attemptVersion: self.connectionAttemptVersion)
     }
@@ -545,6 +562,7 @@ extension NitroSse {
         self.consecutiveAuthErrors += 1
         let limit = Self.safeNonNegativeInt(self.config?.maxAuthRetries, defaultValue: Self.defaultMaxAuthRetries)
         if self.consecutiveAuthErrors > limit {
+            self.recordClientError(.authLimit)
             self.failAndStop(
                 message: "Auth retry limit reached (\(limit)). Stopping.",
                 reason: .authLimit
@@ -552,6 +570,7 @@ extension NitroSse {
             return
         }
 
+        self.recordClientError(.interceptorError)
         self.pushErrorEvent(
             message: "Interceptor Error: \(error.localizedDescription)",
             reason: .interceptorError
@@ -567,6 +586,7 @@ extension NitroSse {
         let parsedUrl = URL(string: targetUrlString)
         let scheme = parsedUrl?.scheme?.lowercased()
         guard let url = parsedUrl, let validScheme = scheme, ["http", "https"].contains(validScheme) else {
+            self.recordClientError(.invalidConfig)
             self.failAndStop(message: "Invalid URL: \(targetUrlString)", reason: .invalidConfig)
             return
         }
@@ -603,6 +623,7 @@ extension NitroSse {
         }
         if isDispatcherDestroyed {
             self.eventBuffer.clear()
+            self.deliveryGate.reset()
         }
         self.wasRunningBeforeNetworkLoss = false
         self.wasRunningBeforeHibernation = false
@@ -621,6 +642,12 @@ extension NitroSse {
         self.pushErrorEvent(message: message, statusCode: statusCode, reason: reason, data: data)
         self.updateState(.failed, reason: reason)
         self.stopInternal()
+    }
+
+    /// Stats for an error that did not come from the transport, which records its own failures: the error
+    /// code is the event's `reason` (same on Android and Web).
+    private func recordClientError(_ reason: SseEventReason) {
+        self.metrics.recordError(errorCode: reason.stringValue, now: Date().timeIntervalSince1970 * 1000)
     }
 
     /// Monotonic dispatch clock (`DispatchTime`, excludes sleep) for session stability, unaffected by wall-clock
@@ -645,6 +672,7 @@ extension NitroSse {
 
         if reconnectStrategy.hasReachedMaxAttempts() {
             let maxAttempts = reconnectStrategy.maxReconnectAttempts
+            recordClientError(.maxReconnectAttempts)
             failAndStop(
                 message: "Max reconnection attempts reached (\(maxAttempts)).",
                 reason: .maxReconnectAttempts
@@ -737,6 +765,14 @@ extension NitroSse: SseConnectionDelegate {
         )
     }
 
+    func connectionShouldPauseReading(attemptVersion: Int) -> Bool {
+        dispatcher.assertOnQueue()
+        guard attemptVersion == self.connectionAttemptVersion, self.deliveryGate.isPaused else { return false }
+        // Reading goes on once JS has processed the backlog, so do not hold it until the batching interval ends.
+        self.eventBuffer.flush()
+        return true
+    }
+
     func connectionDidParseLines(count: Int, attemptVersion: Int) {
         dispatcher.assertOnQueue()
         guard attemptVersion == self.connectionAttemptVersion else { return }
@@ -767,7 +803,7 @@ extension NitroSse: SseConnectionDelegate {
         let now = Date().timeIntervalSince1970 * 1000
         self.metrics.recordMessage(eventType: eventType, data: data, now: now)
 
-        self.eventBuffer.push(
+        self.pushStreamEvent(
             SseEvent(
                 type: .message,
                 data: data,
@@ -782,13 +818,19 @@ extension NitroSse: SseConnectionDelegate {
         )
     }
 
+    /// Buffers an event the server sent; unlike lifecycle events, these can pause reading.
+    private func pushStreamEvent(_ event: SseEvent) {
+        self.deliveryGate.received(event)
+        self.eventBuffer.push(event)
+    }
+
     func connectionDidReceiveComment(_ comment: String, attemptVersion: Int) {
         dispatcher.assertOnQueue()
         guard attemptVersion == self.connectionAttemptVersion else { return }
         let now = Date().timeIntervalSince1970 * 1000
         self.metrics.recordComment(comment, now: now)
         guard self.heartbeatEventsEnabled else { return }
-        self.eventBuffer.push(
+        self.pushStreamEvent(
             SseEvent(
                 type: .heartbeat,
                 data: nil,

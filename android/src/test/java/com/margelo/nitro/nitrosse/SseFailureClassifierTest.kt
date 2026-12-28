@@ -52,6 +52,27 @@ class SseFailureClassifierTest {
         assertEquals(SseDisconnectReason.NETWORK_ERROR, SseFailureClassifier.disconnectReason(netCtx))
     }
 
+    /** A response that is not an event stream is the server's doing, whatever its status (same on Web and iOS). */
+    @Test
+    fun `disconnectReason of a non-stream response is server_error`() {
+        for (status in listOf(201, 202, 304)) {
+            val response = makeResponse(status, mapOf("Content-Type" to "text/event-stream"))
+            val context = SseFailureClassifier.buildContext(null, response, null)
+            assertEquals(
+                "HTTP $status",
+                SseDisconnectReason.SERVER_ERROR,
+                SseFailureClassifier.disconnectReason(context)
+            )
+        }
+    }
+
+    @Test
+    fun `disconnectReason of a stream that drops after HTTP 200 is network_error`() {
+        val response = makeResponse(200, mapOf("Content-Type" to "text/event-stream"))
+        val context = SseFailureClassifier.buildContext(IOException("Reset"), response, null)
+        assertEquals(SseDisconnectReason.NETWORK_ERROR, SseFailureClassifier.disconnectReason(context))
+    }
+
     @Test
     fun `classify handles terminal failures`() {
         val policy = SseFailurePolicyInput(

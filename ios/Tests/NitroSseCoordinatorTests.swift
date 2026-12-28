@@ -2470,6 +2470,16 @@ class NitroSseCoordinatorTests: XCTestCase {
             trace.removeAll()
         }
 
+        /// The transport of the attempt in progress, if any.
+        var eventSource: SseEventSource? {
+            let stored = Mirror(reflecting: sse).children.first { $0.label == "eventSource" }?.value
+            return stored.flatMap { Mirror(reflecting: $0).children.first?.value } as? SseEventSource
+        }
+
+        func isStopped(_ eventSource: SseEventSource) -> Bool {
+            return Mirror(reflecting: eventSource).children.first { $0.label == "isCancelled" }?.value as? Bool ?? false
+        }
+
         func open() {
             let response = HTTPURLResponse(
                 url: URL(string: "http://localhost:33333/events")!,
@@ -2717,6 +2727,27 @@ class NitroSseCoordinatorTests: XCTestCase {
         harness.finish()
     }
 
+    /// `start()` while reconnecting retries at once: an attempt already in flight must not keep running beside it.
+    func testRetryNowStopsTheReconnectAttemptInFlight() {
+        let harness = ReasonHarness(config: reasonConfig())
+        try! harness.sse.start()
+        harness.dispatcher.pendingDelayedBlocks.removeAll()
+        harness.fail(status: 503)
+        harness.dispatcher.executeDelayedBlocks() // reconnect attempt, now in flight
+        guard let attemptInFlight = harness.eventSource else {
+            return XCTFail("The reconnect attempt should have a transport")
+        }
+        XCTAssertEqual(try! harness.sse.getState(), .reconnecting)
+        XCTAssertFalse(harness.isStopped(attemptInFlight))
+
+        try! harness.sse.start()
+        harness.dispatcher.executeAllPendingBlocks()
+
+        XCTAssertTrue(harness.isStopped(attemptInFlight))
+        XCTAssertFalse(harness.eventSource === attemptInFlight)
+        harness.finish()
+    }
+
     func testMaxReconnectAttemptsReportsMaxReconnectAttempts() {
         let harness = ReasonHarness(config: reasonConfig(maxReconnectAttempts: 0))
         try! harness.sse.start()
@@ -2756,6 +2787,32 @@ class NitroSseCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(harness.trace, ["state:connecting", "error(invalid_config)", "state:failed(invalid_config)"])
         harness.finish()
+    }
+
+    /// An error the client raises itself has no transport code: stats record its `reason` (same on Web and Android).
+    func testStatsRecordTheReasonOfErrorsTheClientRaisesItself() {
+        let interceptor = ReasonHarness(config: reasonConfig(maxAuthRetries: 1), onBeforeRequest: {
+            Promise.rejected(withError: NSError(domain: "Auth", code: -1, userInfo: nil))
+        })
+        try! interceptor.sse.start()
+        interceptor.dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(try! interceptor.sse.getStats().lastErrorCode, "interceptor_error")
+        XCTAssertNotNil(try! interceptor.sse.getStats().lastErrorTime)
+        interceptor.dispatcher.executeDelayedBlocks() // reconnect
+        interceptor.dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(try! interceptor.sse.getStats().lastErrorCode, "auth_limit")
+        interceptor.finish()
+
+        let invalidUrl = ReasonHarness(config: reasonConfig().copyWith(url: "ftp://localhost/events"))
+        try! invalidUrl.sse.start()
+        XCTAssertEqual(try! invalidUrl.sse.getStats().lastErrorCode, "invalid_config")
+        invalidUrl.finish()
+
+        let exhausted = ReasonHarness(config: reasonConfig(maxReconnectAttempts: 0))
+        try! exhausted.sse.start()
+        exhausted.fail(status: 500)
+        XCTAssertEqual(try! exhausted.sse.getStats().lastErrorCode, "max_reconnect_attempts")
+        exhausted.finish()
     }
 
     // MARK: - statusCode

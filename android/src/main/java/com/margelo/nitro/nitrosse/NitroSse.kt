@@ -9,6 +9,7 @@ import com.facebook.proguard.annotations.DoNotStrip
 import com.margelo.nitro.NitroModules
 import com.margelo.nitro.core.Promise
 import java.lang.ref.WeakReference
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -87,10 +88,12 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
     private var requestInterceptor: (() -> Promise<Promise<Map<String, String>>>)? = null
 
     private lateinit var eventBuffer: SseEventBuffer
+    private val eventInbox = SseEventInbox(::deliverStreamEvent)
     private val reconnectStrategy = SseReconnectStrategy()
     private var networkMonitor: SseNetworkMonitor? = null
     private var lifecycleManager: SseLifecycleManager? = null
-    private val connectionHandler = SseConnectionHandler(this)
+    private val deliveryGate = SseDeliveryGate()
+    private val connectionHandler = SseConnectionHandler(this, deliveryGate)
     private val mainDispatcher = AndroidSseDispatcher(Handler(Looper.getMainLooper()))
 
     companion object {
@@ -120,7 +123,7 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
                 it.key.equals("Last-Event-ID", ignoreCase = true)
             }?.value?.takeIf { it.isNotEmpty() }
 
-            ensureDispatcherAndEventBuffer(config, onEvent)
+            ensureDispatcherAndEventBuffer(config) { events -> sendBatchToJs(events, onEvent) }
 
             // Custom backoff guarantees cross-platform parity and lifecycle coordination.
             reconnectStrategy.configure(
@@ -155,6 +158,18 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             config.batchingIntervalMs ?: 0.0,
             config.maxBufferSize?.toInt() ?: DEFAULT_MAX_BUFFER_SIZE
         )
+    }
+
+    /** Tracks the batch until [acknowledgeBatch]; a batch that could not be sent will never be acknowledged. */
+    @Suppress("TooGenericExceptionCaught")
+    private fun sendBatchToJs(events: Array<SseEvent>, onEvent: (events: Array<SseEvent>) -> Unit) {
+        deliveryGate.batchSent(events)
+        try {
+            onEvent(events)
+        } catch (e: Exception) {
+            deliveryGate.batchDelivered()
+            throw e
+        }
     }
 
     private fun configureHttpClient(config: SseConfig) {
@@ -302,6 +317,10 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
 
     override fun setHeartbeatEventsEnabled(enabled: Boolean) {
         heartbeatEventsEnabled = enabled
+    }
+
+    override fun acknowledgeBatch() {
+        deliveryGate.batchDelivered()
     }
 
     override fun getStats(): SseStats {
@@ -491,6 +510,7 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             }
             val retries = consecutiveAuthErrors.incrementAndGet()
             if (retries > maxRetries) {
+                recordClientError(SseEventReason.AUTH_LIMIT)
                 failAndStop(
                     "Auth retry limit reached ($maxRetries). Stopping.",
                     SseEventReason.AUTH_LIMIT
@@ -498,6 +518,7 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
                 return@post
             }
 
+            recordClientError(SseEventReason.INTERCEPTOR_ERROR)
             pushErrorEvent(
                 "Interceptor Error: ${t?.message}",
                 statusCode = null,
@@ -557,6 +578,7 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         } catch (e: Exception) {
             // Handles IllegalArgumentException (URL/headers), NullPointerException, and IllegalStateException
             // without catching/suppressing fatal JVM errors (e.g. OutOfMemoryError, VirtualMachineError).
+            recordClientError(SseEventReason.INVALID_CONFIG)
             failAndStop(
                 "Invalid connection request: ${e.message}",
                 SseEventReason.INVALID_CONFIG
@@ -624,13 +646,32 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             if (requestId != this@NitroSse.requestId) return
             metrics.recordMessage(encodedDataSize, eventTypeSize, System.currentTimeMillis().toDouble())
         }
-        sseDispatcher?.post {
-            if (requestId != this@NitroSse.requestId) return@post
-            reconnectStrategy.markDataReceived()
-            eventBuffer.push(
-                SseEvent(SseEventType.MESSAGE, data, id, type, null, null, null, null, null)
-            )
+        enqueueStreamEvent(
+            requestId,
+            SseEvent(SseEventType.MESSAGE, data, id, type, null, null, null, null, null)
+        )
+    }
+
+    /** Messages and heartbeats share one inbox so that JS receives them in stream order. */
+    private fun enqueueStreamEvent(requestId: String, event: SseEvent) {
+        sseDispatcher?.let {
+            val pausesReader = deliveryGate.received(event)
+            eventInbox.add(requestId, event, it)
+            // Reading goes on once JS has processed the backlog, so do not hold it until the batching interval ends.
+            if (pausesReader) it.post { eventBuffer.flush() }
         }
+    }
+
+    /** Runs on [sseDispatcher]. Checked per event: a listener can stop or restart the stream mid-batch. */
+    private fun deliverStreamEvent(requestId: String, event: SseEvent) {
+        if (requestId != this.requestId) {
+            deliveryGate.dropped(event)
+            return
+        }
+        if (event.type == SseEventType.MESSAGE) {
+            reconnectStrategy.markDataReceived()
+        }
+        eventBuffer.push(event)
     }
 
     override fun connectionDidReceiveComment(comment: String, requestId: String) {
@@ -641,10 +682,10 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             metrics.recordComment(commentBytes, System.currentTimeMillis().toDouble())
         }
         if (heartbeatEventsEnabled) {
-            sseDispatcher?.post {
-                if (requestId != this@NitroSse.requestId) return@post
-                eventBuffer.push(SseEvent(SseEventType.HEARTBEAT, null, null, null, comment, null, null, null, null))
-            }
+            enqueueStreamEvent(
+                requestId,
+                SseEvent(SseEventType.HEARTBEAT, null, null, null, comment, null, null, null, null)
+            )
         }
     }
 
@@ -776,6 +817,14 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         }
     }
 
+    /**
+     * Stats for an error that did not come from the transport, which records its own failures: the error
+     * code is the event's `reason` (same on iOS and Web).
+     */
+    private fun recordClientError(reason: SseEventReason) {
+        metrics.recordError(reason.name.lowercase(Locale.ROOT), System.currentTimeMillis().toDouble())
+    }
+
     private fun failAndStop(
         message: String,
         reason: SseEventReason,
@@ -805,6 +854,7 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         val effectiveIsError = isError || !stable
         if (reconnectStrategy.hasReachedMaxAttempts()) {
             val maxAttempts = reconnectStrategy.currentReconnectAttempts
+            recordClientError(SseEventReason.MAX_RECONNECT_ATTEMPTS)
             failAndStop("Max reconnection attempts reached ($maxAttempts).", SseEventReason.MAX_RECONNECT_ATTEMPTS)
             return
         }
@@ -997,6 +1047,8 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         }
         
         sseDispatcher?.removeCallbacksAndMessages(null)
+        eventInbox.clear()
+        deliveryGate.reset()
         sseDispatcherThread?.quitSafely()
         sseDispatcherThread = null
         sseDispatcher = null

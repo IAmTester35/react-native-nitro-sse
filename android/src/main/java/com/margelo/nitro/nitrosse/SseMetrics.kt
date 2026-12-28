@@ -186,6 +186,14 @@ internal class SseMetrics {
         }
     }
 
+    /** An error the client raised itself: no connection failed, so only the error fields change. */
+    fun recordError(errorCode: String, now: Double) {
+        synchronized(lock) {
+            lastErrorTime = now
+            lastErrorCode = errorCode
+        }
+    }
+
     fun getTotalBytesReceived(): Long = totalBytesReceived.get()
 
     internal fun getSessionRawBytesOffset(): Double = synchronized(lock) { sessionRawBytesOffset }

@@ -23,6 +23,7 @@ describe('NitroSseModule Unit Tests', () => {
       stop: jest.fn(),
       setHeaders: jest.fn(),
       setHeartbeatEventsEnabled: jest.fn(),
+      acknowledgeBatch: jest.fn(),
       setLastProcessedId: jest.fn(),
       getStats: jest.fn(),
       getState: jest.fn().mockReturnValue('idle'),
@@ -45,6 +46,62 @@ describe('NitroSseModule Unit Tests', () => {
         config,
         expect.any(Function)
       );
+    });
+  });
+
+  describe('batch acknowledgement', () => {
+    const createClient = (onBatch: jest.Mock) => {
+      let client: any;
+      jest.isolateModules(() => {
+        client = require('../index').createNitroSse({ url: TEST_URL, onBatch });
+      });
+      const onEvent = mockNative.setup.mock.calls[0][1];
+      return { client, onEvent };
+    };
+    const batch = [{ type: 'message', data: 'a' }];
+
+    it('acknowledges each batch once, after the listeners ran', () => {
+      const onBatch = jest.fn(() => {
+        expect(mockNative.acknowledgeBatch).toHaveBeenCalledTimes(
+          onBatch.mock.calls.length - 1
+        );
+      });
+      const { onEvent } = createClient(onBatch);
+
+      onEvent(batch);
+      onEvent(batch);
+
+      expect(onBatch).toHaveBeenCalledTimes(2);
+      expect(mockNative.acknowledgeBatch).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not call the disposed native object', () => {
+      const onBatch = jest.fn();
+      const { client, onEvent } = createClient(onBatch);
+      onBatch.mockImplementation(() => client.dispose());
+
+      onEvent(batch);
+      onEvent(batch);
+
+      expect(mockNative.dispose).toHaveBeenCalledTimes(1);
+      expect(mockNative.acknowledgeBatch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('NativeDriver', () => {
+    it('acknowledges a batch whose dispatch throws', () => {
+      jest.isolateModules(() => {
+        const { NativeDriver } = require('../SseDriver');
+        const driver = new NativeDriver(mockNative);
+        driver.setDispatchEvents(() => {
+          throw new Error('listener failed');
+        });
+        driver.setup({ url: TEST_URL });
+
+        const onEvent = mockNative.setup.mock.calls[0][1];
+        expect(() => onEvent([{ type: 'open' }])).toThrow('listener failed');
+        expect(mockNative.acknowledgeBatch).toHaveBeenCalledTimes(1);
+      });
     });
   });
 

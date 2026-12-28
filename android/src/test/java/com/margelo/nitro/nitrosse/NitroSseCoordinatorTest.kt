@@ -468,6 +468,88 @@ class NitroSseCoordinatorTest {
         drainLoopers()
     }
 
+    private class CountingDispatcher(private val delegate: TestSseDispatcher) : SseDispatcher by delegate {
+        var posts = 0
+        override fun post(runnable: Runnable) {
+            posts++
+            delegate.post(runnable)
+        }
+    }
+
+    /** Starts a stream whose real network is detached and returns its request id. */
+    private fun startDetached(sse: NitroSse, onEvents: (Array<SseEvent>) -> Unit): String {
+        sse.setup(createMockConfig(), onEvents, null)
+        detachRealNetwork(sse)
+        sse.setHeartbeatEventsEnabled(true)
+        sse.start()
+        drainLoopers()
+        return currentRequestId(sse)
+    }
+
+    private fun currentRequestId(sse: NitroSse): String =
+        NitroSse::class.java.getDeclaredField("requestId").apply { isAccessible = true }.get(sse) as String
+
+    @Test
+    fun testBacklogUsesOneDispatcherTaskAndKeepsStreamOrder() {
+        val counting = CountingDispatcher(dispatcher)
+        val sse = NitroSse(counting)
+        val batches = mutableListOf<List<String?>>()
+        val requestId = startDetached(sse) { events ->
+            events.filter { it.type == SseEventType.MESSAGE || it.type == SseEventType.HEARTBEAT }
+                .takeIf { it.isNotEmpty() }
+                ?.let { batch -> batches.add(batch.map { it.data ?: it.message }) }
+        }
+
+        counting.posts = 0
+        for (i in 0 until 100) {
+            sse.connectionDidReceiveMessage("$i", null, "m$i", requestId)
+            sse.connectionDidReceiveComment("h$i", requestId)
+        }
+        assertEquals("A backlog must not add one Handler message per event", 1, counting.posts)
+
+        drainLoopers()
+        assertEquals(
+            "Without batching each event is still delivered on its own, in stream order",
+            (0 until 100).flatMap { listOf(listOf("m$it"), listOf("h$it")) },
+            batches
+        )
+        sse.stop()
+        drainLoopers()
+    }
+
+    @Test
+    fun testStopDuringBacklogDropsTheRemainingEvents() {
+        val sse = NitroSse(dispatcher)
+        val received = mutableListOf<String?>()
+        val requestId = startDetached(sse) { events ->
+            for (event in events) {
+                if (event.type != SseEventType.MESSAGE) continue
+                received.add(event.data)
+                if (event.data == "m1") sse.stop()
+            }
+        }
+
+        for (i in 0 until 5) sse.connectionDidReceiveMessage("$i", null, "m$i", requestId)
+        drainLoopers()
+
+        assertEquals(listOf("m0", "m1"), received)
+        assertEquals(SseState.CLOSED, sse.getState())
+    }
+
+    @Test
+    fun testDisposeDiscardsTheBacklog() {
+        val sse = NitroSse(dispatcher)
+        val received = mutableListOf<String?>()
+        val requestId = startDetached(sse) { events -> events.forEach { received.add(it.data) } }
+        received.clear()
+
+        sse.connectionDidReceiveMessage("1", null, "late", requestId)
+        sse.dispose()
+        drainLoopers()
+
+        assertTrue(received.isEmpty())
+    }
+
     @Test
     fun testCoordinatorHandlesNoContent204() {
         val sse = NitroSse(dispatcher)
@@ -2830,6 +2912,29 @@ class NitroSseCoordinatorTest {
             harness.trace
         )
         harness.finish()
+    }
+
+    /** An error the client raises itself has no transport code: stats record its `reason` (same on Web and iOS). */
+    @Test
+    fun `stats record the reason of errors the client raises itself`() {
+        val interceptor = ReasonHarness(
+            createMockConfig().copy(retryIntervalMs = 1000.0, maxAuthRetries = 1.0),
+            { throw IllegalStateException("token refresh failed") }
+        )
+        assertEquals("interceptor_error", interceptor.sse.getStats().lastErrorCode)
+        assertNotNull(interceptor.sse.getStats().lastErrorTime)
+        interceptor.reconnect()
+        assertEquals("auth_limit", interceptor.sse.getStats().lastErrorCode)
+        interceptor.finish()
+
+        val invalidUrl = ReasonHarness(createMockConfig().copy(url = "ftp://localhost/events"))
+        assertEquals("invalid_config", invalidUrl.sse.getStats().lastErrorCode)
+        invalidUrl.finish()
+
+        val exhausted = ReasonHarness(createMockConfig().copy(maxReconnectAttempts = 0.0))
+        exhausted.fail(null, createResponse(500, "Internal Server Error"))
+        assertEquals("max_reconnect_attempts", exhausted.sse.getStats().lastErrorCode)
+        exhausted.finish()
     }
 
     @Test

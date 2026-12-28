@@ -144,6 +144,12 @@ internal struct SseMetrics {
         lastErrorCode = errorCode
     }
 
+    /// An error the client raised itself: no connection failed, so only the error fields change.
+    mutating func recordError(errorCode: String, now: Double) {
+        lastErrorTime = now
+        lastErrorCode = errorCode
+    }
+
     func toSseStats(eventBuffer: SseEventBuffer) -> SseStats {
         return SseStats(
             rawBytesReceived: rawBytesReceived,

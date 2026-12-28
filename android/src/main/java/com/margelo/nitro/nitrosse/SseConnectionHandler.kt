@@ -96,7 +96,8 @@ internal class RealSseEventSource(
     private val request: Request,
     private val delegate: SseConnectionDelegate,
     private val requestId: String,
-    private val initialLastEventId: String? = null
+    private val initialLastEventId: String? = null,
+    private val deliveryGate: SseDeliveryGate = SseDeliveryGate()
 ) : SseEventSource, Callback {
     private var call: Call? = null
     @Volatile
@@ -121,6 +122,7 @@ internal class RealSseEventSource(
             isCancelled = true
             call?.cancel()
         }
+        deliveryGate.wakeReader()
     }
 
     override fun onFailure(call: Call, e: IOException) {
@@ -198,7 +200,7 @@ internal class RealSseEventSource(
             val reader = SseEventReader(decompressedSource.buffer(), initialLastEventId)
             val callback = createReaderCallback()
 
-            while (!isCancelled && reader.processNextEvent(callback)) {
+            while (deliveryGate.awaitCapacity { isCancelled } && reader.processNextEvent(callback)) {
                 // Read and dispatch events sequentially
             }
 
@@ -247,7 +249,10 @@ internal class RealSseEventSource(
 /**
  * Creates OkHttp [EventSource] instances and builds sanitized SSE [Request] objects.
  */
-class SseConnectionHandler(private val delegate: SseConnectionDelegate) {
+internal class SseConnectionHandler(
+    private val delegate: SseConnectionDelegate,
+    private val deliveryGate: SseDeliveryGate = SseDeliveryGate()
+) {
 
     fun createEventSource(
         client: OkHttpClient,
@@ -255,7 +260,7 @@ class SseConnectionHandler(private val delegate: SseConnectionDelegate) {
         requestId: String,
         initialLastEventId: String? = null
     ): SseEventSource {
-        val eventSource = RealSseEventSource(client, request, delegate, requestId, initialLastEventId)
+        val eventSource = RealSseEventSource(client, request, delegate, requestId, initialLastEventId, deliveryGate)
         eventSource.connect()
         return eventSource
     }

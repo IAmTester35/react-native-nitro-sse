@@ -444,6 +444,39 @@ class NitroSseLogicTest {
         assertEquals("Total flushed events must be 3", 3, totalEvents)
     }
 
+    /** removeCallbacks() scans the whole Handler queue, so it must not run once per unbatched event. */
+    @Test
+    fun testEventBufferFlushOnlyCancelsAScheduledFlush() {
+        var removals = 0
+        val testDispatcher = TestSseDispatcher()
+        val dispatcher = object : SseDispatcher by testDispatcher {
+            override fun removeCallbacks(runnable: Runnable) {
+                removals++
+                testDispatcher.removeCallbacks(runnable)
+            }
+        }
+        val flushed = mutableListOf<Int>()
+        val buffer = SseEventBuffer(onFlush = { events -> flushed.add(events.size) }, dispatcher = dispatcher)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null)
+
+        buffer.configure(batchingIntervalMs = 0.0, maxBufferSize = 1000)
+        repeat(100) { buffer.push(mockEvent) }
+        testDispatcher.executePending()
+        assertEquals(List(100) { 1 }, flushed)
+        assertEquals("No flush was scheduled, so there is nothing to cancel", 0, removals)
+
+        flushed.clear()
+        buffer.configure(batchingIntervalMs = 50.0, maxBufferSize = 1000)
+        buffer.push(mockEvent)
+        buffer.flush()
+        assertEquals("A manual flush must cancel the scheduled one", 1, removals)
+        buffer.push(mockEvent)
+        testDispatcher.advanceTimeBy(49)
+        assertEquals("The next batch must get its full interval", listOf(1), flushed)
+        testDispatcher.advanceTimeBy(1)
+        assertEquals(listOf(1, 1), flushed)
+    }
+
     @Test
     fun testEventBufferNullDispatcher() {
         var flushedCount = 0
