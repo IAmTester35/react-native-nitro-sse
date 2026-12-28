@@ -281,7 +281,12 @@ type TrimWhitespace<S extends string> = S extends `${Whitespace}${infer R}`
  * type explicitly (`addEventListener<T>(...)`), because TypeScript then no longer infers the name.
  */
 export type SseServerEventName<K extends string = string> =
-  TrimWhitespace<K> extends keyof SseLifecycleEventMap ? never : K;
+  // `K extends unknown` checks each member of a union, so 'open' | 'message' is not accepted as a whole
+  K extends unknown
+    ? TrimWhitespace<K> extends keyof SseLifecycleEventMap
+      ? never
+      : K
+    : never;
 
 export type SseDisconnectReason =
   | 'user_stop'
@@ -386,6 +391,14 @@ export interface SseClient {
     type: SseServerEventName<K>,
     listener: SseListener<TData>
   ): void;
+  /**
+   * Register one listener for a name that may be a lifecycle name or a server event name, such as a
+   * variable of type `SseEventType`. Narrow the event by `type`.
+   */
+  addEventListener<TData = unknown>(
+    type: string,
+    listener: (event: SseEvent<TData>) => void
+  ): void;
 
   /**
    * Unregister a listener.
@@ -397,6 +410,10 @@ export interface SseClient {
   removeEventListener<TData = unknown, K extends string = string>(
     type: SseServerEventName<K>,
     listener: SseListener<TData>
+  ): void;
+  removeEventListener<TData = unknown>(
+    type: string,
+    listener: (event: SseEvent<TData>) => void
   ): void;
 
   /**

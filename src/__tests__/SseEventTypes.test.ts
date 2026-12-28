@@ -2,6 +2,7 @@ import type {
   SseClient,
   SseEvent,
   SseEventReason,
+  SseEventType,
   SseMessageEvent,
   SseState,
 } from '../SseInterface';
@@ -12,7 +13,8 @@ const expectType = <T>(_value: T): void => {};
 export function typeChecks(
   e: SseEvent<{ price: number }>,
   client: SseClient,
-  dynamicName: string
+  dynamicName: string,
+  eventType: SseEventType
 ): void {
   if (e.type === 'message') {
     expectType<string>(e.data);
@@ -55,6 +57,29 @@ export function typeChecks(
   // A name known only at run time cannot be checked and is accepted
   client.addEventListener(dynamicName, onServerEvent);
   client.removeEventListener(dynamicName, onServerEvent);
+
+  // A name that may be a lifecycle name takes a listener for every event, which narrows by `type`
+  const onAnyEvent = (ev: SseEvent): void => expectType<string>(ev.type);
+  for (const name of ['open', 'message', 'error'] as const) {
+    client.addEventListener(name, (ev) => {
+      // @ts-expect-error an 'open' event has no data
+      expectType<string>(ev.data);
+      if (ev.type === 'message') expectType<string>(ev.data);
+    });
+    client.addEventListener(name, onAnyEvent);
+    client.removeEventListener(name, onAnyEvent);
+    // @ts-expect-error `name` can be 'open' or 'error'
+    client.addEventListener(name, onServerEvent);
+    // @ts-expect-error `name` can be 'open' or 'error'
+    client.removeEventListener(name, onServerEvent);
+  }
+  client.addEventListener(eventType, onAnyEvent);
+  // @ts-expect-error an SseEventType can be a lifecycle name
+  client.addEventListener(eventType, onServerEvent);
+  // @ts-expect-error one lifecycle name in the union is enough
+  client.addEventListener(eventType as 'error' | 'price', onServerEvent);
+  // Without a lifecycle name, a union keeps the message listener
+  client.addEventListener(eventType as 'message' | 'price', onServerEvent);
 }
 
 describe('SseEvent types', () => {
