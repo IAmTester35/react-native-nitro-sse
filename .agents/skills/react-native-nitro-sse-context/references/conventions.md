@@ -56,6 +56,7 @@ The repository enforces responsibility boundaries:
 - **Null Safety & Thread Safety**:
   - Use Atomic data types for cross-thread counters and flags (`AtomicBoolean`, `AtomicInteger`, `AtomicLong`, `AtomicReference`).
   - Enforce synchronization (`synchronized(this)`) when reading or writing `config` or `client` instances.
+  - Check `isRunning` or a resume flag (`wasRunningBefore*`) and act on it inside the same `synchronized(this)` block: `stop()` runs on the JS thread and may otherwise land in between and be undone.
   - Apply `@DoNotStrip` on `NitroSse` class and main constructor to prevent ProGuard / R8 stripping in release builds.
 - **Threading & Looper**:
   - All connection management operations MUST be posted to `sseDispatcher` (`HandlerThread`).

@@ -64,6 +64,7 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
     /** Whether comments are forwarded to JS as `heartbeat` events; written on the JS thread, read on OkHttp's. */
     @Volatile
     private var heartbeatEventsEnabled = false
+    /** Resume after the app returns to the foreground. Guarded by the instance monitor. */
     private var wasRunningBeforePaused = false
     private val consecutiveAuthErrors = AtomicInteger(0)
     
@@ -80,6 +81,7 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
      * Guarded by the instance monitor (see [updateState]).
      */
     private var lastEmittedStateReason: SseEventReason? = null
+    /** Resume after the network returns. Guarded by the instance monitor. */
     private var wasRunningBeforeNetworkLoss = false
     private var interceptorTimeoutRunnable: Runnable? = null
     private var networkRestartRunnable: Runnable? = null
@@ -234,7 +236,7 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         interfaceChanged: Boolean,
         capabilities: NetworkCapabilities? = null
     ) {
-        if (isAvailable && capabilities != null) {
+        if (isAvailable && capabilities != null) synchronized(this) {
             if (wasRunningBeforeNetworkLoss) {
                 cancelNetworkRestartDebounce()
                 wasRunningBeforeNetworkLoss = false
@@ -247,37 +249,29 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
                 cancelNetworkRestartDebounce()
                 val runnable = Runnable {
                     networkRestartRunnable = null
-                    if (isRunning.get()) {
-                        restart()
-                    }
+                    synchronized(this) { if (isRunning.get()) restart() }
                 }
                 networkRestartRunnable = runnable
                 sseDispatcher?.postDelayed(runnable, NETWORK_CHANGE_DEBOUNCE_MS)
             }
         } else if (!isAvailable) {
             cancelNetworkRestartDebounce()
-            if (isRunning.get()) {
-                wasRunningBeforeNetworkLoss = true
-                hibernate()
-            }
+            hibernate { wasRunningBeforeNetworkLoss = true }
         }
     }
 
     private fun handleAppForeground() {
-        if (wasRunningBeforePaused) {
-            wasRunningBeforePaused = false
-            start()
+        synchronized(this) {
+            if (wasRunningBeforePaused) {
+                wasRunningBeforePaused = false
+                start()
+            }
         }
     }
 
     private fun handleAppBackground() {
-        if (isRunning.get()) {
-            if (isBackgroundExecutionEnabled()) {
-                return
-            }
-            wasRunningBeforePaused = true
-            hibernate()
-        }
+        if (isBackgroundExecutionEnabled()) return
+        hibernate { wasRunningBeforePaused = true }
     }
 
     /**
@@ -289,12 +283,14 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
 
     /**
      * Pauses the active stream (network loss or app background) and invalidates in-flight attempts.
-     * Callers set their own resume-intent flag ([wasRunningBeforeNetworkLoss] / [wasRunningBeforePaused]).
+     * [markForResume] sets the caller's resume-intent flag ([wasRunningBeforeNetworkLoss] / [wasRunningBeforePaused]).
+     * It runs under the same lock as the [isRunning] check, so a concurrent [stop] is never undone by a later resume.
      * Always invoked on [sseDispatcher].
      */
-    private fun hibernate() {
+    private inline fun hibernate(markForResume: () -> Unit) {
         synchronized(this) {
-            isRunning.set(false)
+            if (!isRunning.getAndSet(false)) return
+            markForResume()
             connectionAttemptVersion.incrementAndGet()
             performInternalCleanup()
             updateState(SseState.PAUSED)
@@ -922,6 +918,9 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         synchronized(this) {
             config ?: return
             metrics.clearConnectedAt()
+            // An explicit restart supersedes any pending hibernation resume intent (mirrors stop()).
+            wasRunningBeforeNetworkLoss = false
+            wasRunningBeforePaused = false
             isRunning.set(true)
             // An explicit restart grants a fresh auth retry budget, matching start() and Web.
             consecutiveAuthErrors.set(0)
@@ -935,9 +934,6 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
         }
         reportRequestEnd(retiredRequestId)
         val task = {
-            // An explicit restart supersedes any pending hibernation resume intent (mirrors stop()).
-            wasRunningBeforeNetworkLoss = false
-            wasRunningBeforePaused = false
             // Run cleanup only if a newer cycle on [sseDispatcher] has not already cleaned up past `version`
             // (prevents a stale queued restart() from cancelling a connection installed inline on [sseDispatcher]),
             // while still cleaning up retired timers when JS start() supersedes a queued restart().
@@ -968,6 +964,9 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
             } else {
                 metrics.clearConnectedAt()
             }
+            // Not in the queued task: a resume that is already queued runs before it and would start the stream again.
+            wasRunningBeforeNetworkLoss = false
+            wasRunningBeforePaused = false
             stopVersion = connectionAttemptVersion.incrementAndGet()
             retiredRequestId = detachActiveRequest()
         }
@@ -975,8 +974,6 @@ class NitroSse @DoNotStrip constructor() : HybridNitroSseSpec(), SseConnectionDe
 
         val task = {
             if (connectionAttemptVersion.get() == stopVersion) {
-                wasRunningBeforeNetworkLoss = false
-                wasRunningBeforePaused = false
                 // Preserve FAILED as terminal state. When the JS dispatcher is destroyed, dispose() has already
                 // cleared this queue, so no state event needs to be (or can be) delivered.
                 if (!isDispatcherDestroyed && currentState.get() != SseState.FAILED) {

@@ -604,6 +604,29 @@ final class SseConnectionHandlerTests: XCTestCase {
         XCTAssertEqual(sentContentType, "application/x-www-form-urlencoded")
     }
 
+    private func createRequest(_ config: SseConfig) -> URLRequest {
+        return SseConnectionHandler.createRequest(url: URL(string: TEST_URL)!, config: config, lastProcessedId: nil)
+    }
+
+    func testPostBodyDefaultsToJsonContentType() {
+        let request = createRequest(createTestConfig(method: .post, body: "{}"))
+        XCTAssertEqual(request.httpBody, Data("{}".utf8))
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+
+        let custom = createRequest(createTestConfig(method: .post, headers: ["content-type": "text/plain"], body: "x"))
+        XCTAssertEqual(custom.value(forHTTPHeaderField: "Content-Type"), "text/plain")
+
+        let withoutBody = createRequest(createTestConfig(method: .post))
+        XCTAssertNil(withoutBody.value(forHTTPHeaderField: "Content-Type"))
+    }
+
+    /// URLSession fails a GET request that has a body before sending it.
+    func testBodyIsIgnoredOnGetRequest() {
+        let request = createRequest(createTestConfig(method: .get, body: "{}"))
+        XCTAssertNil(request.httpBody)
+        XCTAssertNil(request.value(forHTTPHeaderField: "Content-Type"))
+    }
+
     // MARK: - SseEventParser abort semantics
 
     func testParserStopsProcessingAfterEventDataLimitExceeded() {

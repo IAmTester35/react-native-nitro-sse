@@ -1723,6 +1723,113 @@ class NitroSseCoordinatorTest {
         drainLoopers()
     }
 
+    private fun startedDetached(): NitroSse = NitroSse(dispatcher).also { sse -> startDetached(sse) { _ -> } }
+
+    private fun invokePrivate(sse: NitroSse, method: String) {
+        NitroSse::class.java.getDeclaredMethod(method).apply { isAccessible = true }.invoke(sse)
+    }
+
+    private fun networkLost(sse: NitroSse) = sse.handleNetworkChange(isAvailable = false, interfaceChanged = false)
+
+    private fun networkBack(sse: NitroSse, interfaceChanged: Boolean = false) = sse.handleNetworkChange(
+        isAvailable = true,
+        interfaceChanged = interfaceChanged,
+        capabilities = org.mockito.Mockito.mock(android.net.NetworkCapabilities::class.java)
+    )
+
+    /** Calls stop() while [work], on another thread, waits for the lock that the test holds. */
+    private fun stopWhileWaitingForLock(sse: NitroSse, work: () -> Unit) {
+        val worker: Thread
+        synchronized(sse) {
+            worker = kotlin.concurrent.thread { work() }
+            val deadline = System.nanoTime() + 10_000_000_000L
+            while (worker.state != Thread.State.BLOCKED && worker.isAlive && System.nanoTime() < deadline) {
+                Thread.sleep(1)
+            }
+            assertEquals("The worker must wait for the lock", Thread.State.BLOCKED, worker.state)
+            sse.stop()
+        }
+        worker.join()
+        drainLoopers()
+    }
+
+    private fun assertStaysStopped(sse: NitroSse) {
+        networkBack(sse)
+        invokePrivate(sse, "handleAppForeground")
+        dispatcher.advanceTimeBy(60000)
+        drainLoopers()
+        assertFalse("stop() must not be undone", sse.isActive())
+        assertEquals(SseState.CLOSED, sse.getState())
+        sse.dispose()
+        drainLoopers()
+    }
+
+    @Test
+    fun testStopDuringNetworkLossIsNotUndone() {
+        val sse = startedDetached()
+        stopWhileWaitingForLock(sse) { networkLost(sse) }
+        assertStaysStopped(sse)
+    }
+
+    @Test
+    fun testStopDuringAppBackgroundIsNotUndone() {
+        val sse = startedDetached()
+        stopWhileWaitingForLock(sse) { invokePrivate(sse, "handleAppBackground") }
+        assertStaysStopped(sse)
+    }
+
+    @Test
+    fun testStopAfterQueuedNetworkResumeWins() {
+        val sse = startedDetached()
+        networkLost(sse)
+        dispatcher.post { networkBack(sse) }
+        sse.stop()
+        drainLoopers()
+        assertStaysStopped(sse)
+    }
+
+    @Test
+    fun testStopAfterQueuedForegroundResumeWins() {
+        val sse = startedDetached()
+        invokePrivate(sse, "handleAppBackground")
+        dispatcher.post { invokePrivate(sse, "handleAppForeground") }
+        sse.stop()
+        drainLoopers()
+        assertStaysStopped(sse)
+    }
+
+    @Test
+    fun testStopDuringNetworkResumeIsNotUndone() {
+        val sse = startedDetached()
+        networkLost(sse)
+        drainLoopers()
+        stopWhileWaitingForLock(sse) { networkBack(sse) }
+        assertStaysStopped(sse)
+    }
+
+    @Test
+    fun testStopDuringDebouncedNetworkRestartIsNotUndone() {
+        val sse = startedDetached()
+        networkBack(sse, interfaceChanged = true)
+        stopWhileWaitingForLock(sse) { dispatcher.advanceTimeBy(1000) }
+        assertStaysStopped(sse)
+    }
+
+    @Test
+    fun testNetworkLossQueuedBeforeRestartStillResumes() {
+        val sse = startedDetached()
+        dispatcher.post { networkLost(sse) }
+        sse.restart()
+        drainLoopers()
+        assertEquals(SseState.PAUSED, sse.getState())
+
+        networkBack(sse)
+        drainLoopers()
+        assertTrue("The stream must resume when the network returns", sse.isActive())
+        sse.dispose()
+        drainLoopers()
+    }
+
     @Test
     fun testRestartClearsHibernationResumeFlags() {
         val sse = NitroSse(dispatcher)

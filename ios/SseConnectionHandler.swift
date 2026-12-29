@@ -492,8 +492,13 @@ enum SseConnectionHandler {
             request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         }
 
-        if let body = config.body {
+        // URLSession refuses to send a GET request that has a body (NSURLErrorDataLengthExceedsMaximum).
+        if request.httpMethod == "POST", let body = config.body, !body.isEmpty {
             request.httpBody = body.data(using: .utf8)
+            // Without a type, URLSession declares the body as application/x-www-form-urlencoded.
+            if request.value(forHTTPHeaderField: "Content-Type") == nil {
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            }
         }
         return request
     }

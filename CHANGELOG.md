@@ -41,6 +41,9 @@
 - **Listener re-entrancy (Web)**: Listeners can safely call `start()`, `restart()`, or `stop()`, matching iOS and Android, and `getState()` inside an `error` listener reflects `reconnecting` or `failed`.
 - **Listener re-entrancy (Android)**: `start()`, `restart()`, and `stop()` called from an `error` listener are no longer ignored or undone by the failure being reported, and `getState()` there already reflects `reconnecting` or `failed`.
 - **Skipped events on resume (Android)**: Calling `restart()` or `stop()`, going to background, or losing the network while events were waiting for delivery dropped them but still sent a `Last-Event-ID` past them, so the server never resent them. The ID now advances only as events are delivered.
+- **`stop()` undone by a resume (Android)**: `stop()` called just as the network or the app's foreground state changed could be ignored, so the stream reconnected on its own.
+- **POST `Content-Type` (iOS)**: A POST `body` without a `Content-Type` header is now sent as `application/json`, matching Android and Web, instead of `application/x-www-form-urlencoded`. If your server relies on the old type, set the header yourself.
+- **`body` with GET (iOS)**: The `body` is now ignored for GET requests, matching Android and Web. The request used to fail before it was sent and was retried as a network error.
 - **Overlapping connection attempts (Android)**: `start()` right before a restart caused by a network change could leave the new connection open but ignored, with the state stuck at `reconnecting`.
 - **Stale `reason` after `restart()`**: Calling `restart()` while `reconnecting` now emits a `reconnecting` state event without a `reason`. `useNitroSse` kept showing the reason of the earlier failure when `restart()` was called from `onError` or on the returned `client`.
 - **`connectionTimeoutMs: 0`**: `0` (no limit) no longer makes every `onBeforeRequest` time out at once.

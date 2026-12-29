@@ -65,7 +65,7 @@ export interface SseConfig {
   method?: HttpMethod;
   /** Custom HTTP headers to include in the request. */
   headers?: Record<string, string>;
-  /** Body for POST requests. */
+  /** Body for POST requests; ignored for GET. Sent as `application/json` unless `headers` sets a `Content-Type`. */
   body?: string;
   /**
    * Keeps the stream open while the app is in the background, instead of pausing it.
