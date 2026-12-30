@@ -1415,7 +1415,7 @@ describe('NitroSseModule Unit Tests', () => {
           expect(thrown).toBeInstanceOf(NitroSseValidationError);
           expect((thrown as any).code).toBe('INVALID_CONFIG');
           expect((thrown as Error).message).toBe(
-            `[NitroSse] Invalid config: 'mock' was removed in v4. Point 'url' at a local SSE server instead (see README "Local test server").`
+            `[NitroSse] Invalid config: 'mock' was removed in v4.`
           );
           expect(mockNative.setup).toHaveBeenCalledTimes(0);
         });

@@ -389,7 +389,7 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
 
   if ((config as unknown as Record<string, unknown>).mock !== undefined) {
     throw new NitroSseValidationError(
-      `[NitroSse] Invalid config: 'mock' was removed in v4. Point 'url' at a local SSE server instead (see README "Local test server").`,
+      `[NitroSse] Invalid config: 'mock' was removed in v4.`,
       'INVALID_CONFIG'
     );
   }
