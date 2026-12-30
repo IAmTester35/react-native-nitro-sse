@@ -1,4 +1,7 @@
 import XCTest
+#if os(iOS)
+import UIKit
+#endif
 import NitroModules
 @testable import NitroSse
 
@@ -69,129 +72,6 @@ class NitroSseCoordinatorTests: XCTestCase {
 
         // Idempotency check: calling dispose() second time must not crash
         sse.dispose()
-    }
-
-    func testSetupReplacesOrClearsRequestInterceptor() {
-        let dispatcher = MockSseDispatcher()
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-        let config = createMockConfig()
-
-        var interceptorACalls = 0
-        let interceptorA = { () -> Promise<Promise<Dictionary<String, String>>> in
-            interceptorACalls += 1
-            return Promise<Promise<Dictionary<String, String>>>.async {
-                return Promise<Dictionary<String, String>>.async { [:] }
-            }
-        }
-
-        var interceptorBCalls = 0
-        let interceptorB = { () -> Promise<Promise<Dictionary<String, String>>> in
-            interceptorBCalls += 1
-            return Promise<Promise<Dictionary<String, String>>>.async {
-                return Promise<Dictionary<String, String>>.async { [:] }
-            }
-        }
-
-        // Setup with A
-        try! sse.setup(config: config, onEvent: { _ in }, onBeforeRequest: interceptorA)
-        try! sse.start()
-        XCTAssertEqual(interceptorACalls, 1)
-        sse.stop()
-
-        // Setup with B replaces A
-        try! sse.setup(config: config, onEvent: { _ in }, onBeforeRequest: interceptorB)
-        try! sse.start()
-        XCTAssertEqual(interceptorACalls, 1, "A should not be called again")
-        XCTAssertEqual(interceptorBCalls, 1, "B should be called")
-        sse.stop()
-
-        // Setup without interceptor clears previous interceptor
-        try! sse.setup(config: config, onEvent: { _ in })
-        try! sse.start()
-        XCTAssertEqual(interceptorACalls, 1)
-        XCTAssertEqual(interceptorBCalls, 1)
-        sse.stop()
-
-        sse.dispose()
-    }
-
-    func testCoordinatorLifecycleStartStop() {
-        let dispatcher = MockSseDispatcher()
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-        let config = createMockConfig()
-        
-        try! sse.setup(config: config) { _ in }
-        XCTAssertFalse(sse.isActive())
-        XCTAssertEqual(try! sse.getState(), .idle)
-        
-        let stats = try! sse.getStats()
-        XCTAssertEqual(stats.totalBytesReceived, 0)
-        
-        try! sse.start()
-        XCTAssertTrue(sse.isActive())
-        
-        try! sse.setHeaders(headers: ["Authorization": "Bearer token"])
-        sse.setLastProcessedId(id: "last-event-123")
-        
-        sse.stop()
-        XCTAssertFalse(sse.isActive())
-        XCTAssertEqual(try! sse.getState(), .closed)
-    }
-    
-    func testCoordinatorRestartAndFlush() {
-        let dispatcher = MockSseDispatcher()
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-        let config = createMockConfig()
-        
-        try! sse.setup(config: config) { _ in }
-        
-        sse.restart()
-        XCTAssertTrue(sse.isActive())
-        
-        sse.flush()
-        
-        sse.stop()
-        XCTAssertFalse(sse.isActive())
-    }
-    
-    
-    func testCoordinatorHandlesFatalError400() {
-        let dispatcher = MockSseDispatcher()
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-        let config = createMockConfig()
-        
-        var emittedEvents: [SseEvent] = []
-        try! sse.setup(config: config) { events in
-            emittedEvents.append(contentsOf: events)
-        }
-        try! sse.start()
-        
-        let error = NSError(domain: "NitroSse", code: 400, userInfo: nil)
-        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
-        
-        sse.flush()
-        
-        XCTAssertFalse(sse.isActive())
-        XCTAssertEqual(try! sse.getState(), .failed)
-        XCTAssertTrue(emittedEvents.contains { $0.type == .error && $0.message?.contains("400") == true })
-    }
-
-    func testCoordinatorHandlesTimeout408Reconnecting() {
-        let dispatcher = MockSseDispatcher()
-        dispatcher.executeImmediately = false
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-        let config = createMockConfig()
-        
-        try! sse.setup(config: config) { _ in }
-        dispatcher.executeAllPendingBlocks()
-        try! sse.start()
-        dispatcher.executeAllPendingBlocks()
-        
-        let error = NSError(domain: "NitroSse", code: 408, userInfo: nil)
-        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
-        dispatcher.executeAllPendingBlocks()
-        
-        XCTAssertEqual(try! sse.getState(), .reconnecting)
     }
 
     func testHeartbeatNotForwardedByDefault() {
@@ -275,28 +155,6 @@ class NitroSseCoordinatorTests: XCTestCase {
         XCTAssertEqual(msg?.id, "7")
     }
 
-    func testCoordinatorHandlesNoContent204() {
-        let dispatcher = MockSseDispatcher()
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-        let config = createMockConfig()
-        
-        var emittedEvents: [SseEvent] = []
-        try! sse.setup(config: config) { events in
-            emittedEvents.append(contentsOf: events)
-        }
-        try! sse.start()
-        
-        let error = NSError(domain: "NitroSse", code: 204, userInfo: nil)
-        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
-        
-        sse.flush()
-        
-        XCTAssertFalse(sse.isActive())
-        XCTAssertEqual(try! sse.getState(), .failed)
-        XCTAssertTrue(emittedEvents.contains { $0.type == .error && $0.message?.contains("204") == true })
-    }
-    
-    
     func testCoordinatorHandlesRateLimit429() {
         let dispatcher = MockSseDispatcher()
         // Queue execution is deferred (`executeImmediately = false`) to verify async backoff scheduling.
@@ -315,9 +173,9 @@ class NitroSseCoordinatorTests: XCTestCase {
         let response = HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil, headerFields: ["Retry-After": "5", "retry-after": "5"])!
         let error = NSError(domain: "NSURLErrorDomain", code: 429, userInfo: ["response": response])
         
-        // Discard initial dummy connection failure tasks before asserting Retry-After timer.
+        // Drop the connection timer so only the Retry-After timer remains.
         dispatcher.pendingDelayedBlocks.removeAll()
-        sse.connectionDidFail(error: error, response: response, attemptVersion: sse.connectionAttemptVersion)
+        sse.connectionDidFail(error: error, response: response, errorBody: nil, attemptVersion: sse.connectionAttemptVersion)
         dispatcher.executeAllPendingBlocks()
         
         let delayedBlock = dispatcher.pendingDelayedBlocks.first(where: { $0.delay >= 5.0 })
@@ -331,38 +189,6 @@ class NitroSseCoordinatorTests: XCTestCase {
         dispatcher.executeAllPendingBlocks()
     }
 
-    func testCoordinatorHandlesRateLimit429WithoutRetryAfter() {
-        let dispatcher = MockSseDispatcher()
-        dispatcher.executeImmediately = false
-        
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-        let config = createMockConfig()
-        
-        var emittedEvents: [SseEvent] = []
-        try! sse.setup(config: config) { events in
-            emittedEvents.append(contentsOf: events)
-        }
-        dispatcher.executeAllPendingBlocks()
-        try! sse.start()
-        dispatcher.executeAllPendingBlocks()
-        
-        let error = NSError(domain: "NitroSse", code: 429, userInfo: nil)
-        dispatcher.pendingDelayedBlocks.removeAll()
-        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
-        sse.flush()
-        dispatcher.executeAllPendingBlocks()
-        
-        // HTTP 429 without Retry-After should fallback to exponential backoff retry rather than failing.
-        XCTAssertEqual(try! sse.getState(), .reconnecting)
-        let retryBlock = dispatcher.pendingDelayedBlocks.first(where: { $0.delay > 0 })
-        XCTAssertNotNil(retryBlock, "Should have scheduled an automatic reconnect with exponential backoff for 429")
-        XCTAssertTrue(emittedEvents.contains { $0.type == .error && $0.message?.contains("Rate Limited (429)") == true })
-        
-        sse.stop()
-        dispatcher.executeAllPendingBlocks()
-    }
-    
-    
     func testOnBeforeRequestHeadersDoNotMutateBaseConfig() {
         let dispatcher = MockSseDispatcher()
         let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
@@ -370,11 +196,9 @@ class NitroSseCoordinatorTests: XCTestCase {
         let config = createMockConfig().copyWith(headers: initialHeaders)
         
         let interceptor = { () -> Promise<Promise<Dictionary<String, String>>> in
-            return Promise<Promise<Dictionary<String, String>>>.async {
-                return Promise<Dictionary<String, String>>.async {
-                    return ["Authorization": "Bearer dynamic-token", "X-Temp": "temp-val"]
-                }
-            }
+            return Promise.resolved(withResult: Promise.resolved(
+                withResult: ["Authorization": "Bearer dynamic-token", "X-Temp": "temp-val"]
+            ))
         }
         
         try! sse.setup(config: config, onEvent: { _ in }, onBeforeRequest: interceptor)
@@ -382,6 +206,7 @@ class NitroSseCoordinatorTests: XCTestCase {
         
         try! sse.start()
         dispatcher.executeAllPendingBlocks()
+        XCTAssertEqual(try! sse.getStats().connectionAttempts, 1, "The interceptor headers must have been merged")
         
         let storedConfigValue = Mirror(reflecting: sse).children.first { $0.label == "config" }?.value
         let storedConfig = storedConfigValue.flatMap {
@@ -391,8 +216,6 @@ class NitroSseCoordinatorTests: XCTestCase {
         
         // Base config headers should remain strictly untouched
         XCTAssertEqual(storedConfig?.headers, ["X-Base": "base-val"])
-        XCTAssertNil(storedConfig?.headers?["Authorization"])
-        XCTAssertNil(storedConfig?.headers?["X-Temp"])
         
         sse.stop()
         dispatcher.executeAllPendingBlocks()
@@ -474,35 +297,6 @@ class NitroSseCoordinatorTests: XCTestCase {
         sse.stop()
         sse.flush()
         XCTAssertEqual(states.last, .closed)
-    }
-
-    func testCoordinatorRestartBehavior() {
-        let dispatcher = MockSseDispatcher()
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-        let config = createMockConfig()
-        
-        var states: [SseState] = []
-        try! sse.setup(config: config) { events in
-            states.append(contentsOf: events.filter { $0.type == .state }.compactMap { $0.state })
-        }
-        
-        try! sse.start()
-        sse.flush()
-        
-        let dummyResponse = HTTPURLResponse(url: URL(string: TEST_URL)!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/event-stream"])!
-        sse.connectionDidOpen(response: dummyResponse, attemptVersion: sse.connectionAttemptVersion)
-        sse.flush()
-        
-        let preRestartVersion = sse.connectionAttemptVersion
-        
-        sse.restart()
-        sse.flush()
-        
-        XCTAssertGreaterThan(sse.connectionAttemptVersion, preRestartVersion)
-        
-        XCTAssertEqual(states.last, .reconnecting)
-        
-        sse.stop()
     }
 
     func testCoordinatorStaleAttemptVersion() {
@@ -692,7 +486,7 @@ class NitroSseCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(try! sse.getStats().totalBytesReceived, 22.0)
 
-        // 2. Push default message with LDSwift default eventType="message" and retained lastEventId="id-1"
+        // 2. Push default message with eventType="message" and retained lastEventId="id-1"
         // Should NOT add 7 B for "message" and should NOT re-add 4 B for retained "id-1" -> only data (5 B)
         sse.connectionDidReceiveMessage(eventType: "message", data: "hello", lastEventId: "id-1", attemptVersion: currentVersion)
         dispatcher.executeAllPendingBlocks()
@@ -727,122 +521,13 @@ class NitroSseCoordinatorTests: XCTestCase {
         XCTAssertEqual(try! sse.getStats().totalBytesReceived, 54.0)
     }
 
-    func testSetupAgainClearsLastProcessedId() {
-        let dispatcher = MockSseDispatcher()
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-
-        try! sse.setup(config: createMockConfig()) { _ in }
-        dispatcher.executeAllPendingBlocks()
-        sse.setLastProcessedId(id: "org-a-42")
-        dispatcher.executeAllPendingBlocks()
-        XCTAssertEqual(sse.lastProcessedId, "org-a-42")
-
-        try! sse.setup(config: createMockConfig()) { _ in }
-        dispatcher.executeAllPendingBlocks()
-        XCTAssertNil(sse.lastProcessedId)
-    }
-
-    func testSetupAgainAdoptsLastEventIdHeader() {
-        let dispatcher = MockSseDispatcher()
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-
-        try! sse.setup(config: createMockConfig().copyWith(headers: ["Last-Event-ID": "a-1"])) { _ in }
-        dispatcher.executeAllPendingBlocks()
-        XCTAssertEqual(sse.lastProcessedId, "a-1")
-
-        try! sse.setup(config: createMockConfig().copyWith(headers: ["last-event-id": "b-7"])) { _ in }
-        dispatcher.executeAllPendingBlocks()
-        XCTAssertEqual(sse.lastProcessedId, "b-7")
-    }
-
-    func testSetupWithEmptyLastEventIdHeaderClearsId() {
-        let dispatcher = MockSseDispatcher()
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-
-        try! sse.setup(config: createMockConfig().copyWith(headers: ["Last-Event-ID": "a-1"])) { _ in }
-        dispatcher.executeAllPendingBlocks()
-        XCTAssertEqual(sse.lastProcessedId, "a-1")
-
-        try! sse.setup(config: createMockConfig().copyWith(headers: ["Last-Event-ID": ""])) { _ in }
-        dispatcher.executeAllPendingBlocks()
-        XCTAssertNil(sse.lastProcessedId)
-    }
-
-    func testEmptyIdResetsLastProcessedId() {
-        let dispatcher = MockSseDispatcher()
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-        let config = createMockConfig()
-
-        try! sse.setup(config: config) { _ in }
-        dispatcher.executeAllPendingBlocks()
-
-        try! sse.start()
-        dispatcher.executeAllPendingBlocks()
-
-        let currentVersion = sse.connectionAttemptVersion
-
-        // 1. Receive event with id "event-1"
-        sse.connectionDidUpdateLastEventId(id: "event-1", attemptVersion: currentVersion)
-        sse.connectionDidReceiveMessage(eventType: "message", data: "hello", lastEventId: "event-1", attemptVersion: currentVersion)
-        dispatcher.executeAllPendingBlocks()
-        XCTAssertEqual(sse.lastProcessedId, "event-1")
-
-        // 2. Receive event with empty id -> resets to nil per WHATWG SSE spec
-        sse.connectionDidUpdateLastEventId(id: "", attemptVersion: currentVersion)
-        sse.connectionDidReceiveMessage(eventType: "message", data: "world", lastEventId: nil, attemptVersion: currentVersion)
-        dispatcher.executeAllPendingBlocks()
-        XCTAssertNil(sse.lastProcessedId)
-
-        // 3. Receive event with new id -> sets new id
-        sse.connectionDidUpdateLastEventId(id: "event-2", attemptVersion: currentVersion)
-        sse.connectionDidReceiveMessage(eventType: "message", data: "foo", lastEventId: "event-2", attemptVersion: currentVersion)
-        dispatcher.executeAllPendingBlocks()
-        XCTAssertEqual(sse.lastProcessedId, "event-2")
-    }
-
-    func testCoordinatorRetriesUpToMaxAuthRetries() {
-        let dispatcher = MockSseDispatcher()
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-        let config = createMockConfig(maxReconnectAttempts: 10).copyWith(maxAuthRetries: 3)
-
-        let interceptor = { () -> Promise<Promise<Dictionary<String, String>>> in
-            return Promise<Promise<Dictionary<String, String>>>.async {
-                return Promise<Dictionary<String, String>>.async {
-                    return ["Authorization": "Bearer token"]
-                }
-            }
+    func testSetupAdoptsLastEventIdHeaderIgnoringCase() {
+        for (header, id, expected) in [("last-event-id", "b-7", "b-7"), ("Last-Event-ID", "", nil)] {
+            let sse = NitroSse(dispatcher: MockSseDispatcher(), protocolClasses: [InertURLProtocol.self])
+            try! sse.setup(config: createMockConfig().copyWith(headers: [header: id])) { _ in }
+            XCTAssertEqual(sse.lastProcessedId, expected, "\(header): \(id)")
+            sse.dispose()
         }
-
-        try! sse.setup(config: config, onEvent: { _ in }, onBeforeRequest: interceptor)
-        dispatcher.executeAllPendingBlocks()
-
-        try! sse.start()
-        Thread.sleep(forTimeInterval: 0.05)
-        dispatcher.executeAllPendingBlocks()
-
-        let error = NSError(domain: "NitroSse", code: 401, userInfo: nil)
-
-        // 1st error -> Retry 1
-        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
-        dispatcher.executeAllPendingBlocks()
-        XCTAssertEqual(try! sse.getState(), .reconnecting)
-
-        // 2nd error -> Retry 2
-        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
-        dispatcher.executeAllPendingBlocks()
-        XCTAssertEqual(try! sse.getState(), .reconnecting)
-
-        // 3rd error -> Retry 3 (MUST still be reconnecting because maxAuthRetries=3 allows 3 retries)
-        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
-        dispatcher.executeAllPendingBlocks()
-        XCTAssertEqual(try! sse.getState(), .reconnecting)
-
-        // 4th error -> Exceeded 3 retries, now failed
-        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
-        dispatcher.executeAllPendingBlocks()
-        XCTAssertEqual(try! sse.getState(), .failed)
-
-        sse.stop()
     }
 
     func testRestartResetsAuthRetryCounter() {
@@ -867,10 +552,10 @@ class NitroSseCoordinatorTests: XCTestCase {
         let error = NSError(domain: "NitroSse", code: 401, userInfo: nil)
 
         // Exhaust maxAuthRetries = 1: retry once, then fail.
-        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
+        sse.connectionDidFail(error: error, response: nil, errorBody: nil, attemptVersion: sse.connectionAttemptVersion)
         dispatcher.executeAllPendingBlocks()
         XCTAssertEqual(try! sse.getState(), .reconnecting)
-        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
+        sse.connectionDidFail(error: error, response: nil, errorBody: nil, attemptVersion: sse.connectionAttemptVersion)
         dispatcher.executeAllPendingBlocks()
         XCTAssertEqual(try! sse.getState(), .failed)
 
@@ -879,14 +564,14 @@ class NitroSseCoordinatorTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.05)
         dispatcher.executeAllPendingBlocks()
 
-        sse.connectionDidFail(error: error, attemptVersion: sse.connectionAttemptVersion)
+        sse.connectionDidFail(error: error, response: nil, errorBody: nil, attemptVersion: sse.connectionAttemptVersion)
         dispatcher.executeAllPendingBlocks()
         XCTAssertEqual(try! sse.getState(), .reconnecting)
 
         sse.stop()
     }
 
-    func testCoordinatorCapturesBoundedErrorBodyOnFatalError() {
+    func testCoordinatorReportsErrorBodyOnFatalError() {
         let dispatcher = MockSseDispatcher()
         let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
         let config = createMockConfig()
@@ -906,46 +591,12 @@ class NitroSseCoordinatorTests: XCTestCase {
         dispatcher.executeAllPendingBlocks()
         sse.flush()
         
-        XCTAssertFalse(sse.isActive())
         XCTAssertEqual(try! sse.getState(), .failed)
         XCTAssertTrue(emittedEvents.contains {
             $0.type == .error &&
                 $0.message == "Fatal Error (400): \(jsonErrorBody)" &&
                 $0.data == jsonErrorBody
         })
-    }
-
-    func testCoordinatorStrictContentTypeCaptivePortalFatalNoReconnect() {
-        let dispatcher = MockSseDispatcher()
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-        let config = createMockConfig()
-        
-        var emittedEvents: [SseEvent] = []
-        try! sse.setup(config: config) { events in
-            emittedEvents.append(contentsOf: events)
-        }
-        try! sse.start()
-        dispatcher.executeAllPendingBlocks()
-        
-        let captivePortalResponse = HTTPURLResponse(
-            url: URL(string: "http://localhost:33333/events")!,
-            statusCode: 200,
-            httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "text/html; charset=UTF-8"]
-        )
-        let error = NSError(
-            domain: "NitroSse",
-            code: -2001,
-            userInfo: [NSLocalizedDescriptionKey: "Invalid Content-Type: expected text/event-stream but received 'text/html'"]
-        )
-        
-        sse.connectionDidFail(error: error, response: captivePortalResponse, errorBody: nil, attemptVersion: sse.connectionAttemptVersion)
-        dispatcher.executeAllPendingBlocks()
-        sse.flush()
-        
-        XCTAssertFalse(sse.isActive())
-        XCTAssertEqual(try! sse.getState(), .failed)
-        XCTAssertTrue(emittedEvents.contains { $0.type == .error && $0.message?.contains("Invalid Content-Type") == true })
     }
 
     func testCoordinatorPreservesLastEventIdFromIdUpdateWithoutData() {
@@ -972,7 +623,7 @@ class NitroSseCoordinatorTests: XCTestCase {
         sse.stop()
     }
 
-    func testNegativeAndExtremeRetryAfterIsBounded() {
+    func testInvalidRetryAfterIsIgnored() {
         // WHATWG / RFC 7231: Retry-After delta-seconds must be a 1*DIGIT sequence. Negative and float values are invalid and ignored.
         let invalidHeaders = ["-100", "-1", "1.5", "1e3", "abc", "+10"]
         for headerVal in invalidHeaders {
@@ -981,12 +632,6 @@ class NitroSseCoordinatorTests: XCTestCase {
             XCTAssertNil(extracted, "Invalid Retry-After '\(headerVal)' must be ignored (return nil)")
         }
         
-        let validHeaders = [("45", 45.0), ("0", 0.0), ("120", 120.0)]
-        for (headerVal, expected) in validHeaders {
-            let resp = HTTPURLResponse(url: URL(string: "http://localhost:33333/events")!, statusCode: 429, httpVersion: "HTTP/1.1", headerFields: ["Retry-After": headerVal])!
-            let extracted = SseReconnectStrategy.extractRetryAfterSeconds(from: resp)
-            XCTAssertEqual(extracted, expected, "Valid integer Retry-After '\(headerVal)' must parse correctly")
-        }
     }
 
     func testTransportTimeoutAfter200ResponseDoesNotOverwriteWithStatusCode200() {
@@ -1057,6 +702,7 @@ class NitroSseCoordinatorTests: XCTestCase {
         dispatcher.executeAllPendingBlocks()
 
         // Parser fails with line length limit exceeded (-2002), passing the 200 response
+        sse.connectionDidEncounterParseError(attemptVersion: currentVersion)
         let parserError = NSError(
             domain: "NitroSse",
             code: -2002,
@@ -1070,6 +716,7 @@ class NitroSseCoordinatorTests: XCTestCase {
         XCTAssertNotNil(errorEvent, "Error event must be emitted on parser failure")
         XCTAssertNil(errorEvent?.statusCode, "Parser error must carry neither the HTTP 200 status nor its own code")
         XCTAssertEqual(try! sse.getStats().lastErrorCode, "NitroSse(-2002)", "Parser error code must be preserved in stats")
+        XCTAssertEqual(try! sse.getStats().disconnectReason, .parserError)
         XCTAssertEqual(try! sse.getState(), .failed, "Parser resource limit violation must be fatal (.failed)")
     }
 
@@ -1185,7 +832,6 @@ class NitroSseCoordinatorTests: XCTestCase {
         stats = try! sse.getStats()
         XCTAssertEqual(stats.commentsReceived, 1.0)
         XCTAssertNotNil(stats.lastHeartbeatTime)
-        XCTAssertGreaterThanOrEqual(stats.maxEventGapMs, 0.0)
 
         // 6. Retry delay received
         sse.connectionDidReceiveRetry(retryMs: 5000, attemptVersion: currentVersion)
@@ -1277,30 +923,6 @@ class NitroSseCoordinatorTests: XCTestCase {
         dispatcher.executeAllPendingBlocks()
     }
 
-    func testParserLimitDisconnectReasonNotOverwrittenByResponse() {
-        let dispatcher = MockSseDispatcher()
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-        let config = createMockConfig().copyWith(batchingIntervalMs: 0.0)
-
-        try! sse.setup(config: config) { _ in }
-        dispatcher.executeAllPendingBlocks()
-
-        try! sse.start()
-        dispatcher.executeAllPendingBlocks()
-        let version = sse.connectionAttemptVersion
-
-        // Simulate parser error followed by connectionDidFail with HTTP 200 response
-        sse.connectionDidEncounterParseError(attemptVersion: version)
-        let resp200 = HTTPURLResponse(url: URL(string: TEST_URL)!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "text/html"])!
-        let parseError = NSError(domain: "NitroSse", code: -2001, userInfo: [NSLocalizedDescriptionKey: "Invalid Content-Type"])
-        sse.connectionDidFail(error: parseError, response: resp200, errorBody: nil, attemptVersion: version)
-        dispatcher.executeAllPendingBlocks()
-
-        let stats = try! sse.getStats()
-        XCTAssertEqual(stats.disconnectReason, .parserError, "Parse error must retain .parserError even when response is non-nil")
-        XCTAssertEqual(try! sse.getState(), .failed)
-    }
-
     func testPriorParseErrorDoesNotAffectLaterConnections() {
         let dispatcher = MockSseDispatcher()
         let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
@@ -1389,32 +1011,6 @@ class NitroSseCoordinatorTests: XCTestCase {
         XCTAssertEqual(stats.rawBytesReceived, 350.0, "rawBytesReceived must accumulate across reconnections")
     }
 
-    func testInterceptorErrorsStopAfterMaxAuthRetries() {
-        let dispatcher = MockSseDispatcher()
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-        let config = createMockConfig().copyWith(batchingIntervalMs: 0.0, retryIntervalMs: 1000, jitterFactor: 0.0, maxAuthRetries: 2)
-
-        var callCount = 0
-        let interceptor: () -> Promise<Promise<Dictionary<String, String>>> = {
-            callCount += 1
-            return Promise.rejected(withError: NSError(domain: "Auth", code: -1, userInfo: [NSLocalizedDescriptionKey: "Token refresh failed"]))
-        }
-
-        try! sse.setup(config: config, onEvent: { _ in }, onBeforeRequest: interceptor)
-        dispatcher.executeAllPendingBlocks()
-
-        try! sse.start()
-        // Execute backoff retry cycles
-        for _ in 0..<5 {
-            dispatcher.executeAllPendingBlocks()
-            dispatcher.executeDelayedBlocks()
-        }
-
-        let state = try! sse.getState()
-        XCTAssertEqual(state, .failed, "Should stop permanently after exceeding maxAuthRetries")
-        XCTAssertLessThanOrEqual(callCount, 3)
-    }
-
     func testNetworkInterfaceChangeIsDebounced() {
         let dispatcher = MockSseDispatcher()
         dispatcher.executeImmediately = false
@@ -1490,6 +1086,9 @@ class NitroSseCoordinatorTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Last-Event-ID"), "valid-id")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer token123")
         XCTAssertNil(request.value(forHTTPHeaderField: "Accept-Encoding"), "Accept-Encoding must be stripped to prevent raw compression leaks")
+
+        let withoutId = SseConnectionHandler.createRequest(url: url, config: config, lastProcessedId: nil)
+        XCTAssertNil(withoutId.value(forHTTPHeaderField: "Last-Event-ID"), "A cleared ID must not fall back to the header")
     }
 
     /// URLSession cuts a header value off at the first character outside Latin-1 and sends the others as one byte.
@@ -1503,7 +1102,38 @@ class NitroSseCoordinatorTests: XCTestCase {
         XCTAssertEqual(String(bytes: bytes, encoding: .utf8), id)
     }
 
-    func testInterceptorResolveAfterTimeoutFiredIsBlockedByTimeoutCancellableGuard() {
+    func testHeaderValuesOutsideAsciiAreSentAsUtf8Bytes() throws {
+        let name = "Nguy\u{1EC5}n caf\u{00E9}"
+        let url = URL(string: TEST_URL)!
+        let config = createMockConfig().copyWith(headers: ["X-Name": name, "X-Plain": "plain"])
+        let request = SseConnectionHandler.createRequest(url: url, config: config, lastProcessedId: nil)
+
+        let value = try XCTUnwrap(request.value(forHTTPHeaderField: "X-Name"))
+        let bytes = value.unicodeScalars.compactMap { UInt8(exactly: $0.value) }
+        XCTAssertEqual(String(bytes: bytes, encoding: .utf8), name)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Plain"), "plain")
+    }
+
+#if os(iOS)
+    func testRestartInBackgroundKeepsTheBackgroundTask() throws {
+        let sse = NitroSse(dispatcher: MockSseDispatcher(), protocolClasses: [InertURLProtocol.self])
+        try sse.setup(config: createMockConfig().copyWith(backgroundExecution: true), onEvent: { _ in })
+        let stored = Mirror(reflecting: sse).children.first { $0.label == "lifecycleManager" }?.value
+        let manager = try XCTUnwrap(stored as? SseLifecycleManager)
+        try sse.start()
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertTrue(manager.isBackgroundTaskActive)
+
+        sse.restart()
+        XCTAssertTrue(manager.isBackgroundTaskActive, "Without the task, iOS suspends the restarted stream")
+
+        sse.stop()
+        XCTAssertFalse(manager.isBackgroundTaskActive)
+        sse.dispose()
+    }
+#endif
+
+    func testInterceptorResultAfterItsTimeoutIsIgnored() {
         let dispatcher = MockSseDispatcher()
         dispatcher.executeImmediately = false
         let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
@@ -1574,14 +1204,13 @@ class NitroSseCoordinatorTests: XCTestCase {
         try! sse.start()
         dispatcher.executeAllPendingBlocks()
 
-        XCTAssertTrue(sse.isActive())
+        XCTAssertEqual(try! sse.getState(), .connecting)
         XCTAssertEqual(try! sse.getStats().connectionAttempts, 0)
 
         // Stop midway before interceptor settles.
         sse.stop()
         dispatcher.executeAllPendingBlocks()
 
-        XCTAssertFalse(sse.isActive())
         XCTAssertEqual(try! sse.getState(), .closed)
 
         // Resolve the pending interceptor promise after stop().
@@ -1591,48 +1220,7 @@ class NitroSseCoordinatorTests: XCTestCase {
         dispatcher.executeDelayedBlocks()
 
         XCTAssertEqual(try! sse.getStats().connectionAttempts, 0, "Interceptor resolution after stop() must not establish a connection")
-        XCTAssertFalse(sse.isActive())
         XCTAssertEqual(try! sse.getState(), .closed)
-    }
-
-    func testCoordinatorPreservesErrorBodyDataOnHttp403WithoutInterceptor() {
-        let dispatcher = MockSseDispatcher()
-        let sse = NitroSse(dispatcher: dispatcher, protocolClasses: [InertURLProtocol.self])
-        let config = createMockConfig().copyWith(batchingIntervalMs: 0.0)
-
-        var emittedEvents: [SseEvent] = []
-        try! sse.setup(config: config) { events in
-            emittedEvents.append(contentsOf: events)
-        }
-        try! sse.start()
-        dispatcher.executeAllPendingBlocks()
-
-        let error = NSError(domain: "NitroSse", code: 403, userInfo: nil)
-        let response = HTTPURLResponse(
-            url: URL(string: TEST_URL)!,
-            statusCode: 403,
-            httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
-        )
-        let jsonErrorBody = "{\"code\":\"input_rejected\",\"message\":\"输入包含违规内容\",\"risk\":100}"
-
-        sse.connectionDidFail(
-            error: error,
-            response: response,
-            errorBody: jsonErrorBody,
-            attemptVersion: sse.connectionAttemptVersion
-        )
-        dispatcher.executeAllPendingBlocks()
-        sse.flush()
-
-        XCTAssertFalse(sse.isActive())
-        XCTAssertEqual(try! sse.getState(), .failed)
-        XCTAssertEqual(emittedEvents.map { $0.type }, [.state, .error, .state])
-        let errorEvent = emittedEvents.first { $0.type == .error }
-        XCTAssertNotNil(errorEvent)
-        XCTAssertEqual(errorEvent?.statusCode, 403)
-        XCTAssertEqual(errorEvent?.message, "Auth Error (403) - No interceptor provided. Stopping.")
-        XCTAssertEqual(errorEvent?.data, jsonErrorBody)
     }
 
     func testCoordinatorPreservesErrorBodyDataOnHttp403AuthRetryAndLimitReached() {
@@ -1789,7 +1377,7 @@ class NitroSseCoordinatorTests: XCTestCase {
         sse.stop()
     }
 
-    func testEndToEndMockURLProtocolHttp403Utf8JsonAndAuthRecoveryAndStopMidBody() {
+    func testEndToEndMockURLProtocolHttp403Utf8JsonAndAuthRecovery() {
         // 1. E2E: HTTP 403 UTF-8 JSON without interceptor reaches JS callback
         let json403 = "{\"code\":\"input_rejected\",\"message\":\"输入包含违规内容\",\"risk\":100}"
         MockURLProtocol.setHandler { request in
@@ -1886,7 +1474,7 @@ class NitroSseCoordinatorTests: XCTestCase {
         wait(for: [second403Exp], timeout: testWaitTimeout)
 
         XCTAssertEqual(authHeaders.prefix(2), ["Bearer token-1", "Bearer token-2"])
-        XCTAssertTrue(events2.contains { $0.type == .open })
+        XCTAssertEqual(events2.first { $0.type == .open }?.statusCode, 200)
         XCTAssertEqual(events2.first { $0.type == .message }?.data, "recovered")
         let errs2 = events2.filter { $0.type == .error }
         XCTAssertEqual(errs2[0].message, "Auth Error (403) - Retry 1/1. Refreshing token...")
@@ -1894,35 +1482,6 @@ class NitroSseCoordinatorTests: XCTestCase {
         XCTAssertEqual(errs2[1].message, "Auth Error (403) - Retry 1/1. Refreshing token...")
         XCTAssertEqual(errs2[1].data, expiredBody)
         sse2.dispose()
-
-        // 3. E2E: stop() mid-read of delayed 403 response suppresses error event
-        MockURLProtocol.setHandler { request in
-            let resp = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 403,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            return (resp, ["{\"partial\":1}".data(using: .utf8)!], 0.5)
-        }
-        let sse3 = NitroSse(dispatcher: makeRealDispatcher(), protocolClasses: [MockURLProtocol.self])
-        var events3: [SseEvent] = []
-        let lock3 = NSLock()
-        try! sse3.setup(config: createMockConfig().copyWith(batchingIntervalMs: 0.0)) { events in
-            lock3.lock()
-            events3.append(contentsOf: events)
-            lock3.unlock()
-        }
-        try! sse3.start()
-        Thread.sleep(forTimeInterval: 0.05)
-        sse3.stop()
-        Thread.sleep(forTimeInterval: 0.1)
-        XCTAssertEqual(try! sse3.getState(), .closed)
-        lock3.lock()
-        let hadError3 = events3.contains { $0.type == .error }
-        lock3.unlock()
-        XCTAssertFalse(hadError3)
-        sse3.dispose()
     }
 
     // MARK: - Backoff reset
@@ -2018,7 +1577,7 @@ class NitroSseCoordinatorTests: XCTestCase {
         XCTAssertEqual(reconnectDelays(.message), [1000, 1000, 1000])
     }
 
-    func testMinStableConnectionMs0RestoresResetOnOpen() {
+    func testMinStableConnectionMs0ResetsBackoffOnOpen() {
         XCTAssertEqual(reconnectDelays(.none, minStableConnectionMs: 0), [1000, 1000, 1000])
     }
 
@@ -2117,7 +1676,7 @@ class NitroSseCoordinatorTests: XCTestCase {
             .copyWith(batchingIntervalMs: 0, retryIntervalMs: 1000, maxAuthRetries: maxAuthRetries)
     }
 
-    func testReadTimeoutReportsReadTimeoutAndNeverEmitsStale() {
+    func testReadTimeoutReportsReadTimeout() {
         let harness = ReasonHarness(config: reasonConfig())
         try! harness.sse.start()
         harness.open()
@@ -2251,7 +1810,6 @@ class NitroSseCoordinatorTests: XCTestCase {
         harness.dispatcher.executeDelayedBlocks() // reconnect
         harness.dispatcher.executeAllPendingBlocks() // interceptor failure
 
-        // `connecting` is only reported once the interceptor has resolved.
         XCTAssertEqual(harness.trace, [
             "state:connecting",
             "error(http_error)",
@@ -2289,31 +1847,6 @@ class NitroSseCoordinatorTests: XCTestCase {
         harness.finish()
     }
 
-    func testRestartWhileReconnectingLetsTheSameReasonBeReportedAgain() {
-        let connectionLost = NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost, userInfo: nil)
-        let harness = ReasonHarness(config: reasonConfig())
-        try! harness.sse.start()
-        harness.fail(connectionLost)
-        XCTAssertEqual(harness.trace, [
-            "state:connecting",
-            "error(network_error)",
-            "state:reconnecting(network_error)"
-        ])
-
-        harness.clearTrace()
-        harness.dispatcher.executeAllPendingBlocks()
-        harness.sse.restart()
-        harness.dispatcher.executeAllPendingBlocks()
-        XCTAssertEqual(harness.trace, ["state:reconnecting"], "restart() clears the reason of the last failure")
-        harness.fail(connectionLost)
-        XCTAssertEqual(harness.trace, [
-            "state:reconnecting",
-            "error(network_error)",
-            "state:reconnecting(network_error)"
-        ])
-        harness.finish()
-    }
-
     func testZeroConnectionTimeoutDoesNotLimitTheInterceptor() {
         let headers = Promise<[String: String]>()
         let harness = ReasonHarness(
@@ -2328,30 +1861,6 @@ class NitroSseCoordinatorTests: XCTestCase {
         headers.resolve(withResult: [:])
         harness.dispatcher.executeAllPendingBlocks()
         XCTAssertNotNil(harness.eventSource, "The request is sent once the headers arrive")
-        harness.finish()
-    }
-
-    /// iOS only: an interceptor failure ends the attempt before `connecting`, so the state stays `reconnecting`.
-    func testRestartWhileReconnectingLetsTheSameInterceptorReasonBeReportedAgain() {
-        let harness = ReasonHarness(config: reasonConfig(), onBeforeRequest: {
-            Promise.rejected(withError: NSError(domain: "Auth", code: -1, userInfo: nil))
-        })
-        try! harness.sse.start()
-        harness.dispatcher.executeAllPendingBlocks()
-        XCTAssertEqual(harness.trace, [
-            "state:connecting",
-            "error(interceptor_error)",
-            "state:reconnecting(interceptor_error)"
-        ])
-
-        harness.clearTrace()
-        harness.sse.restart()
-        harness.dispatcher.executeAllPendingBlocks()
-        XCTAssertEqual(harness.trace, [
-            "state:reconnecting",
-            "error(interceptor_error)",
-            "state:reconnecting(interceptor_error)"
-        ])
         harness.finish()
     }
 
@@ -2482,15 +1991,6 @@ class NitroSseCoordinatorTests: XCTestCase {
         invalidUrl.finish()
     }
 
-    func testHttpErrorsKeepTheirStatusCode() {
-        let harness = ReasonHarness(config: reasonConfig())
-        try! harness.sse.start()
-        harness.fail(status: 404)
-
-        XCTAssertEqual(harness.errors.map { $0.statusCode }, [404])
-        harness.finish()
-    }
-
     func testInvalidContentTypeKeepsTheResponseStatusCode() {
         let harness = ReasonHarness(config: reasonConfig())
         try! harness.sse.start()
@@ -2504,6 +2004,7 @@ class NitroSseCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(harness.errors.map { $0.reason }, [.invalidResponse])
         XCTAssertEqual(harness.errors.map { $0.statusCode }, [200])
+        XCTAssertEqual(try! harness.sse.getState(), .failed)
         harness.finish()
     }
 

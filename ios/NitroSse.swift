@@ -122,9 +122,7 @@ class NitroSse: HybridNitroSseSpec {
         dispatcher.async {
             self.config = config
             self.requestInterceptor = onBeforeRequest
-            self.metrics.resetSessionByteCounters()
-            // Each setup() starts a new session: seed from the config header (empty -> nil),
-            // never carry over the previous session's id.
+            // Resume from the Last-Event-ID header, if any (empty -> nil).
             let headerId = config.headers?.first {
                 $0.key.caseInsensitiveCompare("Last-Event-Id") == .orderedSame
             }?.value
@@ -148,7 +146,6 @@ class NitroSse: HybridNitroSseSpec {
                 minStableConnectionMs: config.minStableConnectionMs
             )
 
-            self.lifecycleManager?.stopObserving()
             let manager = SseLifecycleManager(
                 dispatcher: self.dispatcher,
                 onBackground: { [weak self] in self?.handleAppDidEnterBackground() },
@@ -159,8 +156,6 @@ class NitroSse: HybridNitroSseSpec {
 
             if config.monitorNetwork != false {
                 self.startNetworkMonitoring()
-            } else {
-                self.stopNetworkMonitoring()
             }
         }
     }
@@ -267,7 +262,8 @@ class NitroSse: HybridNitroSseSpec {
     func restart() {
         let task = {
             guard self.config != nil else { return }
-            self.stopInternal(emitClosed: false)
+            // In the background, iOS suspends the app without the task, and with it the new connection.
+            self.stopInternal(emitClosed: false, keepsBackgroundTask: true)
             self.isRunning = true
             self.isReconnecting = true
             // An explicit restart grants a fresh retry budget (auth counter + backoff), matching start() and Web.
@@ -279,13 +275,6 @@ class NitroSse: HybridNitroSseSpec {
             dispatcher.async(task)
         }
     }
-
-    /// Indicates whether the client is currently running or reconnecting.
-    func isActive() -> Bool {
-        return dispatcher.sync {
-            return isRunning
-        }
-    }
 }
 
 // MARK: - Network Monitoring & App Lifecycle Handling
@@ -295,19 +284,11 @@ extension NitroSse {
         dispatcher.assertOnQueue()
         guard networkMonitor == nil else { return }
 
-        let monitor = SseNetworkMonitor(dispatcher: dispatcher) { [weak self] isSatisfied, interfaceChanged, _ in
+        let monitor = SseNetworkMonitor(dispatcher: dispatcher) { [weak self] isSatisfied, interfaceChanged in
             self?.handleNetworkChange(isSatisfied: isSatisfied, interfaceChanged: interfaceChanged)
         }
         self.networkMonitor = monitor
         monitor.start()
-    }
-
-    private func stopNetworkMonitoring() {
-        dispatcher.assertOnQueue()
-        networkChangeDebounceCancellable?.cancel()
-        networkChangeDebounceCancellable = nil
-        networkMonitor?.stop()
-        networkMonitor = nil
     }
 
     internal func handleNetworkChange(isSatisfied: Bool, interfaceChanged: Bool) {
@@ -437,7 +418,7 @@ extension NitroSse {
         }
     }
 
-    private func teardownActiveTransport() {
+    private func teardownActiveTransport(keepsBackgroundTask: Bool = false) {
         dispatcher.assertOnQueue()
         self.networkChangeDebounceCancellable?.cancel()
         self.networkChangeDebounceCancellable = nil
@@ -447,7 +428,9 @@ extension NitroSse {
         self.eventSource = nil
         self.finishActiveRequestInspector()
         self.isRunning = false
-        self.lifecycleManager?.cleanupBackgroundTask()
+        if !keepsBackgroundTask {
+            self.lifecycleManager?.cleanupBackgroundTask()
+        }
     }
 
     private func hibernateConnection() {
@@ -613,7 +596,7 @@ extension NitroSse {
         )
     }
 
-    private func stopInternal(emitClosed: Bool = true) {
+    private func stopInternal(emitClosed: Bool = true, keepsBackgroundTask: Bool = false) {
         dispatcher.assertOnQueue()
         self.metrics.recordConnectionEnded()
         self.isReconnecting = false
@@ -630,7 +613,7 @@ extension NitroSse {
         }
         self.wasRunningBeforeNetworkLoss = false
         self.wasRunningBeforeHibernation = false
-        self.teardownActiveTransport()
+        self.teardownActiveTransport(keepsBackgroundTask: keepsBackgroundTask)
         self.reconnectStrategy.reset()
     }
 

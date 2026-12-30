@@ -18,10 +18,11 @@ typealias NetworkChangeHandler = (
  * Emits network availability and capability updates to enable automatic stream reconnection
  * upon network restoration or interface handovers (e.g. Wi-Fi to cellular transition).
  * Initial network detection is captured internally without flagging a false interface change.
+ * [start] reports a loss when there is no network yet: Android calls no callback until there is one.
  */
 class SseNetworkMonitor(
     private val context: Context,
-    private val dispatcher: SseDispatcher?,
+    private val dispatcher: SseDispatcher,
     private val onChange: NetworkChangeHandler
 ) {
     private val lock = Any()
@@ -32,6 +33,7 @@ class SseNetworkMonitor(
         private const val TAG = "SseNetworkMonitor"
     }
 
+    /** Call on [dispatcher], so that a network found meanwhile is reported after the initial loss. */
     @Suppress("TooGenericExceptionCaught")
     fun start() {
         synchronized(lock) {
@@ -65,7 +67,7 @@ class SseNetworkMonitor(
                         }
                     }
 
-                    if (dispatcher == null || dispatcher.isCurrentDispatcher()) {
+                    if (dispatcher.isCurrentDispatcher()) {
                         onChange(isAvailable, interfaceChanged, capabilities)
                     } else {
                         dispatcher.post { onChange(isAvailable, interfaceChanged, capabilities) }
@@ -86,8 +88,11 @@ class SseNetworkMonitor(
             }
 
             try {
+                // Read first: a network that appears after this calls the callback.
+                val isOffline = connectivityManager.activeNetwork == null
                 connectivityManager.registerDefaultNetworkCallback(callback)
                 networkCallback = callback
+                if (isOffline) onChange(false, false, null)
             } catch (e: SecurityException) {
                 Log.e(TAG, "Failed to register network callback. Missing ACCESS_NETWORK_STATE permission.", e)
                 networkCallback = null

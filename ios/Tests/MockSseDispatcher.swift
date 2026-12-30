@@ -16,7 +16,6 @@ public class MockSseDispatcher: SseDispatcher {
     private let lock = NSLock()
     public var pendingBlocks: [() -> Void] = []
     public var pendingDelayedBlocks: [(delay: TimeInterval, block: () -> Void)] = []
-    public var onDelayedBlockScheduled: ((TimeInterval) -> Void)?
     
     public init() {}
     
@@ -49,9 +48,7 @@ public class MockSseDispatcher: SseDispatcher {
                     block()
                 }
             }))
-            let callback = onDelayedBlockScheduled
             lock.unlock()
-            callback?(delay)
         }
         return cancellable
     }

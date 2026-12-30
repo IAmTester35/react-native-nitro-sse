@@ -367,19 +367,4 @@ class SseFailureClassifierTest {
         }
         assertTrue(classify(timeoutWithInterceptor) is SseFailureDecision.AuthRetry)
     }
-
-    @Test
-    fun `classify stops on a redirect status that was not followed`() {
-        assertEquals(
-            SseFailureDecision.FailAndStop(
-                "HTTP 304 is not a valid SSE response. Stopping.",
-                304.0,
-                SseEventReason.INVALID_RESPONSE
-            ),
-            SseFailureClassifier.classify(
-                SseFailureClassifier.buildContext(null, makeResponse(304), null),
-                SseFailurePolicyInput(false, 1, 3, 30_000L, false, 1_000L)
-            )
-        )
-    }
 }

@@ -97,35 +97,29 @@ class NitroSseLifecycleTest {
     @Test
     fun testDispatcherDestroyedDuringEventFlushTriggersFullDispose() {
         val sse = NitroSse(dispatcher)
-        val config = createConfig()
-
-        sse.setup(config) {}
+        var isJsDestroyed = false
+        sse.setup(createConfig()) {
+            if (isJsDestroyed) throw RuntimeException("Dispatcher has already been destroyed!")
+        }
         dispatcher.executePending()
 
         val networkMonitorField = NitroSse::class.java.getDeclaredField("networkMonitor")
         networkMonitorField.isAccessible = true
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        val mockMonitor = SseNetworkMonitor(context, dispatcher) { _, _, _ -> }
-        networkMonitorField.set(sse, mockMonitor)
+        networkMonitorField.set(sse, SseNetworkMonitor(context, dispatcher) { _, _, _ -> })
 
         sse.start()
         dispatcher.executePending()
-
         assertTrue(sse.isActive())
 
-        // Simulate runtime teardown during buffer onFlush
-        val handleFlushErrorMethod = NitroSse::class.java.getDeclaredMethod(
-            "handleRuntimeOrFlushError",
-            Throwable::class.java
-        )
-        handleFlushErrorMethod.isAccessible = true
-
-        val flushException = RuntimeException("Dispatcher has already been destroyed!")
-        handleFlushErrorMethod.invoke(sse, flushException)
+        isJsDestroyed = true
+        val requestIdField = NitroSse::class.java.getDeclaredField("requestId").apply { isAccessible = true }
+        sse.connectionDidReceiveMessage(null, null, "x", requestIdField.get(sse) as String)
         dispatcher.executePending()
 
         assertFalse("Stream must be stopped on flush error", sse.isActive())
         assertNull("NetworkMonitor must be cleaned up", networkMonitorField.get(sse))
+        assertEquals(SseState.CLOSED, sse.getState())
     }
 
     @Test
@@ -157,73 +151,6 @@ class NitroSseLifecycleTest {
         sse.dispose()
         assertNull("requestInterceptor must remain null", interceptorField.get(sse))
         assertNull("config must remain null", configField.get(sse))
-    }
-
-    @Test
-    fun testSubsequentSetupReplacesOrClearsPreviousInterceptor() {
-        val sse = NitroSse(dispatcher)
-        val config = createConfig()
-        @Suppress("UNCHECKED_CAST")
-        val dummyPromise = org.mockito.Mockito.mock(Promise::class.java) as Promise<Promise<Map<String, String>>>
-
-        var interceptorACalled = false
-        val interceptorA = {
-            interceptorACalled = true
-            dummyPromise
-        }
-
-        var interceptorBCalled = false
-        val interceptorB = {
-            interceptorBCalled = true
-            dummyPromise
-        }
-
-        // Setup with A
-        sse.setup(config, {}, interceptorA)
-        dispatcher.executePending()
-
-        val interceptorField = NitroSse::class.java.getDeclaredField("requestInterceptor")
-        interceptorField.isAccessible = true
-        @Suppress("UNCHECKED_CAST")
-        var currentInterceptor = interceptorField.get(sse) as? (() -> Promise<Promise<Map<String, String>>>)
-        currentInterceptor?.invoke()
-        assertTrue("Interceptor A should be active", interceptorACalled)
-
-        // Setup with B
-        sse.setup(config, {}, interceptorB)
-        dispatcher.executePending()
-
-        @Suppress("UNCHECKED_CAST")
-        currentInterceptor = interceptorField.get(sse) as? (() -> Promise<Promise<Map<String, String>>>)
-        currentInterceptor?.invoke()
-        assertTrue("Interceptor B should be active", interceptorBCalled)
-
-        // Setup with no interceptor
-        sse.setup(config, {})
-        dispatcher.executePending()
-
-        assertNull("Interceptor must be cleared when setup without interceptor", interceptorField.get(sse))
-
-        sse.dispose()
-    }
-
-    @Test
-    fun testDispatcherDestroyedLeavesStateClosedAfterDispose() {
-        val sse = NitroSse(dispatcher)
-        sse.setup(createConfig()) {}
-        dispatcher.executePending()
-        sse.start()
-        dispatcher.executePending()
-        assertEquals(SseState.CONNECTING, sse.getState())
-
-        val handleFlushError = NitroSse::class.java.getDeclaredMethod("handleRuntimeOrFlushError", Throwable::class.java)
-        handleFlushError.isAccessible = true
-        handleFlushError.invoke(sse, RuntimeException("Dispatcher has already been destroyed!"))
-
-        // dispose() discards the dispatcher queue, so getState() must be correct without a queued stop task.
-        assertEquals(SseState.CLOSED, sse.getState())
-        sse.stop()
-        assertEquals(SseState.CLOSED, sse.getState())
     }
 
     @Test

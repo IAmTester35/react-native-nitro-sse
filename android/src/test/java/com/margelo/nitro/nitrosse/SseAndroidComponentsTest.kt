@@ -168,24 +168,21 @@ class SseAndroidComponentsTest {
         assertTrue("Callback should be unregistered", shadowConnectivityManager.networkCallbacks.isEmpty())
     }
 
+    /** Android calls no callback when there is no network to begin with. */
     @Test
-    fun testNetworkMonitorNoHandler() {
-        var isAvailable = false
+    fun testNetworkMonitorReportsAMissingNetworkOnStart() {
+        for (isOnline in listOf(false, true)) {
+            shadowConnectivityManager.setDefaultNetworkActive(isOnline)
+            val reports = mutableListOf<Boolean>()
+            val dispatcher = TestSseDispatcher()
+            val monitor = SseNetworkMonitor(context, dispatcher) { available, _, _ -> reports.add(available) }
 
-        // Verify synchronous execution path when no task dispatcher is provided
-        val monitor = SseNetworkMonitor(context, null) { available, _, _ ->
-            isAvailable = available
+            dispatcher.post { monitor.start() }
+            dispatcher.executePending()
+
+            assertEquals(if (isOnline) emptyList() else listOf(false), reports)
+            monitor.stop()
         }
-
-        monitor.start()
-        val networkCallback = shadowConnectivityManager.networkCallbacks.first()
-        
-        val mockNetwork = mock(Network::class.java)
-        networkCallback.onAvailable(mockNetwork)
-        
-        assertTrue("Should be synchronous when no handler provided", isAvailable)
-        
-        monitor.stop()
     }
 
     @Test
@@ -230,8 +227,8 @@ class SseAndroidComponentsTest {
     @Test
     fun testSseMetricsPreservesPlainRawBytesAcrossGzipReconnect() {
         val metrics = SseMetrics()
-        metrics.resetSessionByteCounters()
 
+        // The tracker is global and has no reset: each test uses its own request ids.
         // Connection 1: plain text (100 bytes)
         SseNetworkMetricsTracker.clear("plain-req-1")
         metrics.recordDataChunk(100L, "plain-req-1", 1000.0)

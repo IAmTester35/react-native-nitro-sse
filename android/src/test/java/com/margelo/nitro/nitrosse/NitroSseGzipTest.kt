@@ -10,25 +10,16 @@ import okio.buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Verifies live OkHttp stream handling for Gzip-compressed SSE feeds.
- *
- * Ensures:
- * 1. Client requests allow transparent compression (no 'Accept-Encoding: identity' override).
- * 2. Application Interceptor reads decompressed UTF-8 text.
- * 3. SSE comments (':') are extracted into HEARTBEAT events even from compressed streams.
- * 4. Message events are received and parsed without corruption.
+ * Verifies that events of a gzip-compressed stream are decompressed and delivered. OkHttp only decompresses when
+ * it sets `Accept-Encoding` itself, so this also fails if the client sends that header.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [Build.VERSION_CODES.O])
@@ -45,52 +36,6 @@ class NitroSseGzipTest {
     @After
     fun tearDown() {
         server.shutdown()
-    }
-
-    @Test
-    fun testNitroSseDoesNotInjectIdentityHeader() {
-        val dispatcher = TestSseDispatcher()
-        val sse = NitroSse(dispatcher)
-        val serverUrl = server.url("/events").toString()
-        val config = SseConfig(
-            serverUrl,
-            null,
-            emptyMap(),
-            null,
-            false,
-            0.0,
-            1000.0,
-            15000.0,
-            300000.0,
-            1000.0,
-            30000.0,
-            0.5,
-            -1.0,
-            3.0,
-            false,
-            null
-        )
-
-        server.enqueue(
-            MockResponse()
-                .setHeader("Content-Type", "text/event-stream")
-                .setBody("data: initial\n\n")
-        )
-
-        sse.setup(config) {}
-        dispatcher.executePending()
-
-        sse.start()
-        dispatcher.executePending()
-
-        val recordedRequest = server.takeRequest(2, TimeUnit.SECONDS)
-        assertNotNull("Server should receive connection request", recordedRequest)
-
-        val acceptEncoding = recordedRequest?.getHeader("Accept-Encoding")
-        // Verify 'Accept-Encoding: identity' is NOT sent
-        assertTrue("Accept-Encoding must not be hardcoded to identity", acceptEncoding != "identity")
-
-        sse.dispose()
     }
 
     @Test

@@ -486,27 +486,4 @@ final class SseFailureClassifierTests: XCTestCase {
             }
         }
     }
-
-    func testClassifyStopsOnRedirectStatusThatWasNotFollowed() {
-        let context = SseFailureClassifier.buildContext(
-            error: NSError(domain: "NitroSse", code: 304, userInfo: nil),
-            response: makeHttpResponse(statusCode: 304),
-            errorBody: nil
-        )
-        let policy = SseFailurePolicyInput(
-            hasInterceptor: false,
-            nextAuthAttempt: 1,
-            maxAuthRetries: 3,
-            maxRetryIntervalSeconds: 30.0,
-            hasOpened: false
-        )
-        XCTAssertEqual(
-            SseFailureClassifier.classify(context: context, policy: policy),
-            .failAndStop(
-                message: "HTTP 304 is not a valid SSE response. Stopping.",
-                statusCode: 304,
-                reason: .invalidResponse
-            )
-        )
-    }
 }

@@ -32,4 +32,6 @@ final class MockParserDelegate: SseEventParserDelegate {
     func parserDidFail(error: Error) {
         failedErrors.append(error)
     }
+
+    func parserDidParseLines(_ count: Int) {}
 }

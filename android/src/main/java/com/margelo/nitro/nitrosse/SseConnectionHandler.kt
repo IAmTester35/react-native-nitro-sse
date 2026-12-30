@@ -2,14 +2,12 @@ package com.margelo.nitro.nitrosse
 
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
-import okio.BufferedSource
 import okio.ForwardingSource
 import okio.buffer
 import java.io.IOException
@@ -283,31 +281,44 @@ internal class SseConnectionHandler(
                 if (!k.equals("Last-Event-ID", ignoreCase = true) &&
                     !k.equals("Accept-Encoding", ignoreCase = true)
                 ) {
-                    requestBuilder.header(k, v)
+                    requestBuilder.utf8Header(k, v)
                 }
             }
 
             if (!currentLastId.isNullOrEmpty()) {
-                // The ID comes from the server, which may use any UTF-8; header() accepts ASCII only. OkHttp writes
-                // header values as UTF-8. This call does not check for line breaks: the parser cannot produce them,
-                // and the JS client strips them from an ID the app sets.
-                val headers = requestBuilder.build().headers.newBuilder()
-                    .addUnsafeNonAscii("Last-Event-ID", currentLastId)
-                    .build()
-                requestBuilder.headers(headers)
+                // Not checked: the parser cannot produce line breaks, and the JS client strips them from an ID the
+                // app sets. Any other character comes from the server and must not end the stream.
+                requestBuilder.uncheckedHeader("Last-Event-ID", currentLastId)
             }
 
             if (currentConfig.method == HttpMethod.POST) {
-                val customContentType = currentConfig.headers?.entries?.firstOrNull {
-                    it.key.equals("Content-Type", ignoreCase = true)
-                }?.value
-                val mediaType = (customContentType ?: "application/json").toMediaType()
-                val body = (currentConfig.body ?: "").toRequestBody(mediaType)
-                requestBuilder.post(body)
+                val body = currentConfig.body.orEmpty()
+                val hasContentType = currentConfig.headers.orEmpty().keys.any {
+                    it.equals("Content-Type", ignoreCase = true)
+                }
+                if (body.isNotEmpty() && !hasContentType) {
+                    requestBuilder.header("Content-Type", "application/json")
+                }
+                // Bytes without a media type: OkHttp would add a charset to the header (iOS and Web do not).
+                requestBuilder.post(body.toByteArray().toRequestBody())
             }
 
             requestBuilder.tag(String::class.java, newRequestId)
             return requestBuilder.build()
+        }
+
+        private val NON_ASCII = Regex("[^\\u0000-\\u007F]")
+
+        /** Sets a header whose value may have characters outside ASCII, which `header()` refuses. */
+        private fun Request.Builder.utf8Header(name: String, value: String) {
+            // Checks the name, and the value for control characters
+            header(name, value.replace(NON_ASCII, "?"))
+            if (NON_ASCII.containsMatchIn(value)) uncheckedHeader(name, value)
+        }
+
+        /** OkHttp writes header values as UTF-8. */
+        private fun Request.Builder.uncheckedHeader(name: String, value: String) {
+            headers(build().headers.newBuilder().removeAll(name).addUnsafeNonAscii(name, value).build())
         }
     }
 }

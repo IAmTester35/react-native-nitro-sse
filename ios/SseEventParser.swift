@@ -15,12 +15,6 @@ protocol SseEventParserDelegate: AnyObject {
     func parserDidParseLines(_ count: Int)
 }
 
-extension SseEventParserDelegate {
-    func parserDidUpdateLastEventId(_ id: String?) {}
-    func parserDidFail(error: Error) {}
-    func parserDidParseLines(_ count: Int) {}
-}
-
 /// Sequential streaming line-by-line SSE parser complying strictly with WHATWG Server-Sent Events specification.
 /// Handles CR, LF, and CRLF line breaks, multi-line data concatenation, comments, IDs, and retry directives.
 internal class SseEventParser {

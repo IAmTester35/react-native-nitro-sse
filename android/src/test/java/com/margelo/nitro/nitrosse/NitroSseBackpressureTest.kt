@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** A JS thread that is blocked is simulated by not acknowledging batches. Uses real threads and sockets. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [Build.VERSION_CODES.O], shadows = [ShadowHybridNitroSseSpecCxxPart::class])
+@Config(sdk = [Build.VERSION_CODES.O])
 class NitroSseBackpressureTest {
     private lateinit var server: MockWebServer
     private val batches = AtomicInteger()

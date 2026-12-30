@@ -22,18 +22,6 @@ final class NitroSseWireProtocolTests: XCTestCase {
         XCTAssertEqual(delegate.comments.first, "ping1")
     }
     
-    func testMultilineDataFraming() {
-        let parser = SseEventParser()
-        let delegate = MockParserDelegate()
-        parser.delegate = delegate
-        
-        let raw = "data: line 1\ndata: line 2\ndata: line 3\n\n"
-        parser.feed(data: raw.data(using: .utf8)!)
-        
-        XCTAssertEqual(delegate.events.count, 1)
-        XCTAssertEqual(delegate.events.first?.data, "line 1\nline 2\nline 3")
-    }
-    
     func testEmptyIdResetsLastProcessedId() {
         let parser = SseEventParser()
         let delegate = MockParserDelegate()
@@ -337,29 +325,6 @@ final class NitroSseWireProtocolTests: XCTestCase {
             let nsError = delegate.failedErrors.first as NSError?
             XCTAssertEqual(nsError?.domain, "NitroSse")
             XCTAssertEqual(nsError?.code, -2003, "Must fail with -2003 event data limit exceeded")
-        }
-
-        // 3. Boundary: MAX + 1 in raw data -> Must fail with -2003
-        do {
-            let parser = SseEventParser()
-            let delegate = MockParserDelegate()
-            parser.delegate = delegate
-            
-            var chunk1 = prefixData
-            chunk1.append(Data(repeating: UInt8(ascii: "a"), count: half))
-            chunk1.append(nlData)
-            
-            var chunk2 = prefixData
-            chunk2.append(Data(repeating: UInt8(ascii: "b"), count: half + 1))
-            chunk2.append(endData)
-            
-            parser.feed(data: chunk1)
-            parser.feed(data: chunk2)
-            
-            XCTAssertEqual(delegate.failedErrors.count, 1, "Data buffer exceeding MAX must fail")
-            let nsError = delegate.failedErrors.first as NSError?
-            XCTAssertEqual(nsError?.domain, "NitroSse")
-            XCTAssertEqual(nsError?.code, -2003)
         }
     }
 

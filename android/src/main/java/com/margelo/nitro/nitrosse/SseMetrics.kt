@@ -46,16 +46,6 @@ internal class SseMetrics {
     private var lastErrorTime: Double? = null
     private var lastErrorCode: String? = null
 
-    fun resetSessionByteCounters() {
-        synchronized(lock) {
-            rawBytesReceived = 0.0
-            decompressedBytesReceived = null
-            sessionRawBytesOffset = 0.0
-            retiredPlainRawBytes = 0.0
-            activePlainBytes = 0.0
-        }
-    }
-
     fun recordConnectionAttemptStart(now: Double) {
         synchronized(lock) {
             connectionAttempts += 1.0
@@ -195,8 +185,6 @@ internal class SseMetrics {
     }
 
     fun getTotalBytesReceived(): Long = totalBytesReceived.get()
-
-    internal fun getSessionRawBytesOffset(): Double = synchronized(lock) { sessionRawBytesOffset }
 
     fun toSseStats(
         eventsBuffered: Double,

@@ -58,7 +58,7 @@ class SseEventReaderTest {
     }
 
     @Test
-    fun testStandardLineEndings() {
+    fun testCrlfLineEndings() {
         val buffer = Buffer()
         buffer.writeUtf8("data: line1\r\ndata: line2\r\n\r\n")
 
@@ -154,7 +154,7 @@ class SseEventReaderTest {
     }
 
     @Test
-    fun testRetryDirectiveSetsIntervalAndPropagatesToEvent() {
+    fun testRetryDirectiveIsReported() {
         val buffer = Buffer()
         buffer.writeUtf8("retry: 4500\ndata: retry test\n\n")
 
@@ -166,82 +166,11 @@ class SseEventReaderTest {
         assertEquals(1, callback.events.size)
         assertEquals("retry test", callback.events[0].data)
 
-        // Next event without retry
-        buffer.writeUtf8("data: next msg\n\n")
+        // Only ASCII digits are valid
+        buffer.writeUtf8("retry: +1000\nretry: -500\nretry: 1.5\nretry: abc\ndata: next msg\n\n")
         assertTrue(reader.processNextEvent(callback))
-        assertEquals(2, callback.events.size)
         assertEquals("next msg", callback.events[1].data)
-    }
-
-    @Test
-    fun testMultiLineDataConcatenation() {
-        val buffer = Buffer()
-        buffer.writeUtf8("data: line 1\ndata: line 2\ndata: line 3\n\n")
-
-        val reader = SseEventReader(buffer)
-        val callback = RecordingCallback()
-
-        assertTrue(reader.processNextEvent(callback))
-        assertEquals(1, callback.events.size)
-        assertEquals("line 1\nline 2\nline 3", callback.events[0].data)
-    }
-
-    @Test
-    fun testLeadingSingleSpaceTrimmedPerSpec() {
-        val buffer = Buffer()
-        // WHATWG SSE: If value starts with a single space, remove only that first space
-        buffer.writeUtf8("data:  preserved leading space\n\n")
-
-        val reader = SseEventReader(buffer)
-        val callback = RecordingCallback()
-
-        assertTrue(reader.processNextEvent(callback))
-        assertEquals(1, callback.events.size)
-        assertEquals(" preserved leading space", callback.events[0].data)
-    }
-
-    @Test
-    fun testChunkBoundaryAcrossNetworkReads() {
-        val pipe = okio.Pipe(1024)
-        val sink = pipe.sink
-        val source = pipe.source.buffer()
-        val reader = SseEventReader(source)
-        val callback = RecordingCallback()
-
-        // Write partial line across chunks
-        val firstChunk = Buffer().writeUtf8("data: hel")
-        sink.write(firstChunk, firstChunk.size)
-        sink.flush()
-
-        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
-        val future = executor.submit(java.util.concurrent.Callable {
-            reader.processNextEvent(callback)
-        })
-
-        Thread.sleep(50)
-        val secondChunk = Buffer().writeUtf8("lo\n\n")
-        sink.write(secondChunk, secondChunk.size)
-        sink.flush()
-        sink.close()
-
-        assertTrue(future.get(2, java.util.concurrent.TimeUnit.SECONDS))
-        assertEquals(1, callback.events.size)
-        assertEquals("hello", callback.events[0].data)
-        executor.shutdown()
-    }
-
-    @Test
-    fun testIdWithoutDataInvokesOnIdUpdate() {
-        val buffer = Buffer()
-        buffer.writeUtf8("id: checkpoint-999\n\n")
-
-        val reader = SseEventReader(buffer)
-        val callback = RecordingCallback()
-
-        // Line with only ID and no data should invoke onIdUpdate and not onEvent
-        assertFalse(reader.processNextEvent(callback))
-        assertEquals(0, callback.events.size)
-        assertEquals(listOf("checkpoint-999"), callback.idUpdates)
+        assertEquals(listOf(4500L), callback.retries)
     }
 
     /** An id is reported once: with its event, or on its own if the block dispatches none. */

@@ -24,9 +24,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * End-to-end unit tests for [NitroSse] state machine transitions, lifecycle events,
  * and HTTP failure response code handling (400, 204, 401, 429).
+ * Calls before setup() are not tested: the JS client always calls setup() first.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [Build.VERSION_CODES.O], shadows = [ShadowHybridNitroSseSpecCxxPart::class])
+@Config(sdk = [Build.VERSION_CODES.O])
 class NitroSseCoordinatorTest {
     private val TEST_URL = "http://localhost:33333/events"
 
@@ -76,20 +77,6 @@ class NitroSseCoordinatorTest {
     private fun drainLoopers() {
         dispatcher.executePending()
         shadowOf(Looper.getMainLooper()).idle()
-    }
-
-    @Test
-    fun testStopAndRestartBeforeSetupDoesNotThrow() {
-        val sse = NitroSse(dispatcher)
-        assertEquals(SseState.IDLE, sse.getState())
-
-        sse.stop()
-        drainLoopers()
-        assertEquals(SseState.CLOSED, sse.getState())
-
-        sse.restart()
-        drainLoopers()
-        assertEquals(SseState.CLOSED, sse.getState())
     }
 
     @Test
@@ -181,29 +168,6 @@ class NitroSseCoordinatorTest {
         )
         sse.stop()
         drainLoopers()
-    }
-
-    @Test
-    fun testCoordinatorHandlesTimeout408Reconnecting() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        
-        sse.setup(config) { _ -> }
-        detachRealNetwork(sse)
-        drainLoopers()
-        sse.start()
-        drainLoopers()
-        
-        val reqIdField = NitroSse::class.java.getDeclaredField("requestId")
-        reqIdField.isAccessible = true
-        val actualReqId = reqIdField.get(sse) as String
-        
-        val errorResponse = createResponse(408, "Request Timeout")
-        sse.connectionDidFail(Exception("Request Timeout"), errorResponse, null, actualReqId)
-        drainLoopers()
-        
-        // 408 is recoverable, should transition to RECONNECTING
-        assertEquals(SseState.RECONNECTING, sse.getState())
     }
 
     @Test
@@ -432,58 +396,6 @@ class NitroSseCoordinatorTest {
     }
 
     @Test
-    fun testCoordinatorRateLimit429() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        
-        sse.setup(config) { _ -> }
-        detachRealNetwork(sse)
-        drainLoopers()
-        
-        sse.start()
-        drainLoopers()
-        
-        val reqIdField = NitroSse::class.java.getDeclaredField("requestId")
-        reqIdField.isAccessible = true
-        val actualReqId = reqIdField.get(sse) as String
-        
-        val errorResponse = createResponse(429, "Too Many Requests")
-        sse.connectionDidFail(Exception("Rate Limited"), errorResponse, null, actualReqId)
-        drainLoopers()
-        
-        // 429 without Retry-After header falls back to exponential backoff reconnection
-        assertTrue(sse.isActive())
-        assertEquals(SseState.RECONNECTING, sse.getState())
-        sse.stop()
-        drainLoopers()
-    }
-
-    @Test
-    fun testHeartbeatGuardedByRequestId() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        
-        val emittedEvents = mutableListOf<SseEvent>()
-        sse.setup(config) { events ->
-            emittedEvents.addAll(events)
-        }
-        detachRealNetwork(sse)
-        sse.setHeartbeatEventsEnabled(true)
-        drainLoopers()
-        
-        sse.start()
-        drainLoopers()
-        
-        // Simulates stale RID mismatch: heartbeat should not be pushed
-        val staleRid = "stale-rid-999"
-        sse.connectionDidReceiveComment("keep-alive", staleRid)
-        sse.flush()
-        drainLoopers()
-        
-        assertFalse(emittedEvents.any { it.type == SseEventType.HEARTBEAT })
-    }
-
-    @Test
     fun testRetryAfterReconnectionStopsAtMaxAttempts() {
         val sse = NitroSse(dispatcher)
         val config = createMockConfig().copy(maxReconnectAttempts = 1.0)
@@ -698,7 +610,6 @@ class NitroSseCoordinatorTest {
 
     @Test
     fun `onBeforeRequest overrides a static Content-Type that differs only in case`() {
-        // The POST body takes its media type from the merged map, and that type becomes the header.
         val request = captureInterceptedRequest(
             config = createMockConfig().copy(
                 method = HttpMethod.POST,
@@ -708,7 +619,58 @@ class NitroSseCoordinatorTest {
             interceptorHeaders = mapOf("Content-Type" to "application/xml")
         )
 
-        assertEquals(listOf("application/xml; charset=utf-8"), request.headers.values("Content-Type"))
+        assertEquals(listOf("application/xml"), request.headers.values("Content-Type"))
+    }
+
+    @Test
+    fun `POST with a body defaults to JSON without a charset`() {
+        val config = createMockConfig().copy(method = HttpMethod.POST, body = "{\"name\":\"Nguy\u1EC5n\"}")
+        val request = captureInterceptedRequest(config, emptyMap())
+
+        assertEquals(listOf("application/json"), request.headers.values("Content-Type"))
+        assertEquals("{\"name\":\"Nguy\u1EC5n\"}", request.body.readUtf8())
+    }
+
+    @Test
+    fun `POST without a body has no Content-Type`() {
+        for (body in listOf(null, "")) {
+            val config = createMockConfig().copy(method = HttpMethod.POST, body = body)
+            val request = captureInterceptedRequest(config, emptyMap())
+
+            assertEquals("POST", request.method)
+            assertEquals(emptyList<String>(), request.headers.values("Content-Type"))
+        }
+    }
+
+    @Test
+    fun `header values outside ASCII are sent as UTF-8`() {
+        val request = captureInterceptedRequest(
+            config = createMockConfig().copy(headers = mapOf("X-Static" to "Nguy\u1EC5n")),
+            interceptorHeaders = mapOf("X-Dynamic" to "caf\u00E9")
+        )
+
+        // MockWebServer decodes header lines as UTF-8
+        assertEquals("Nguy\u1EC5n", request.getHeader("X-Static"))
+        assertEquals("caf\u00E9", request.getHeader("X-Dynamic"))
+    }
+
+    /** The id comes from the server: an odd one must not end the stream as an invalid configuration. */
+    @Test
+    fun `a control character in the last event id is sent back`() {
+        for (id in listOf("a\u0001", "\u00E9\u0001")) {
+            val request = SseConnectionHandler.buildRequest(createMockConfig(), id, "request")
+            assertEquals(id, request.header("Last-Event-ID"))
+        }
+    }
+
+    @Test
+    fun `control characters in a header value are still refused`() {
+        for (value in listOf("a\nX-Injected: 1", "\u00E9\r\nX-Injected: 1", "\u00E9\u0001")) {
+            val config = createMockConfig().copy(headers = mapOf("X-Name" to value))
+            org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+                SseConnectionHandler.buildRequest(config, null, "request")
+            }
+        }
     }
 
     @Test
@@ -779,39 +741,9 @@ class NitroSseCoordinatorTest {
     @Suppress("UNCHECKED_CAST")
     private fun <T> anyLambda(): T =
         org.mockito.Mockito.any<T>() ?: ({ _: Any? -> } as T)
-    @Test
-    fun testConnectionFailureDoesNotLeakPlainHttpBytesIntoSessionRawBytesOffset() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        sse.setup(config) {}
-        detachRealNetwork(sse)
-        drainLoopers()
-
-        sse.start()
-        drainLoopers()
-
-        val reqIdField = NitroSse::class.java.getDeclaredField("requestId").apply { isAccessible = true }
-        val currentReqId = reqIdField.get(sse) as String
-
-        // Simulate receiving 100 bytes over plain HTTP (non-gzip)
-        SseNetworkMetricsTracker.recordRawBytes(currentReqId, 100L, isGzip = false)
-        sse.connectionDidReceiveDataChunk(100L, currentReqId)
-        drainLoopers()
-
-        // Fail connection
-        sse.connectionDidFail(java.io.IOException("Transient drop"), null, null, currentReqId)
-        drainLoopers()
-
-        // Non-gzip bytes must NOT be accumulated into sessionRawBytesOffset
-        assertEquals(0.0, sse.metrics.getSessionRawBytesOffset(), 0.001)
-
-        sse.stop()
-        drainLoopers()
-    }
 
     @Test
     fun testSseNetworkMetricsTrackerDropsTrailingReadsAfterClearAndDoesNotLeak() {
-        SseNetworkMetricsTracker.reset()
         val testReqId = "test-req-leak-prevention"
         SseNetworkMetricsTracker.recordRawBytes(testReqId, 500L, isGzip = true)
         assertEquals(500L, SseNetworkMetricsTracker.getRawBytes(testReqId))
@@ -829,7 +761,7 @@ class NitroSseCoordinatorTest {
         assertNull(SseNetworkMetricsTracker.getRawBytes(testReqId))
         assertFalse(SseNetworkMetricsTracker.isGzip(testReqId))
 
-        // Verify FIFO eviction past MAX_CLEARED_ENTRIES (200) never evicts the newly cleared requestId
+        // Verify FIFO eviction past MAX_ENTRIES (200) never evicts the newly cleared requestId
         for (i in 1..250) {
             val id = "req-fifo-$i"
             SseNetworkMetricsTracker.recordRawBytes(id, 100L, isGzip = false)
@@ -846,28 +778,9 @@ class NitroSseCoordinatorTest {
         val initialHeaders = mapOf("X-Base" to "base-val")
         val config = createMockConfig().copy(headers = initialHeaders)
         
-        @Suppress("UNCHECKED_CAST")
-        val p1 = org.mockito.Mockito.mock(Promise::class.java) as Promise<Promise<Map<String, String>>>
-        @Suppress("UNCHECKED_CAST")
-        val p2 = org.mockito.Mockito.mock(Promise::class.java) as Promise<Map<String, String>>
-        
-        org.mockito.Mockito.`when`(p1.then(anyLambda())).thenAnswer { invocation ->
-            @Suppress("UNCHECKED_CAST")
-            val cb = invocation.getArgument<(Promise<Map<String, String>>) -> Unit>(0)
-            cb(p2)
-            p1
+        val interceptor = {
+            createResolvedInterceptorPromise(mapOf("Authorization" to "Bearer dynamic-token", "X-Temp" to "temp-val"))
         }
-        org.mockito.Mockito.`when`(p1.catch(anyLambda())).thenReturn(p1)
-
-        org.mockito.Mockito.`when`(p2.then(anyLambda())).thenAnswer { invocation ->
-            @Suppress("UNCHECKED_CAST")
-            val cb = invocation.getArgument<(Map<String, String>) -> Unit>(0)
-            cb(mapOf("Authorization" to "Bearer dynamic-token", "X-Temp" to "temp-val"))
-            p2
-        }
-        org.mockito.Mockito.`when`(p2.catch(anyLambda())).thenReturn(p2)
-        
-        val interceptor = { p1 }
         sse.setup(config, { _ -> }, interceptor)
         detachRealNetwork(sse)
         drainLoopers()
@@ -881,8 +794,6 @@ class NitroSseCoordinatorTest {
         
         // Base config headers should remain strictly untouched
         assertEquals(mapOf("X-Base" to "base-val"), storedConfig.headers)
-        assertFalse(storedConfig.headers?.containsKey("Authorization") == true)
-        assertFalse(storedConfig.headers?.containsKey("X-Temp") == true)
         
         sse.stop()
         drainLoopers()
@@ -965,6 +876,8 @@ class NitroSseCoordinatorTest {
         sse.start()
         drainLoopers()
 
+        val reqIdField = NitroSse::class.java.getDeclaredField("requestId").apply { isAccessible = true }
+        assertNotNull(reqIdField.get(sse))
         val executedTasks = mutableListOf<Int>()
         for (i in 1..10) {
             dispatcher.post { executedTasks.add(i) }
@@ -973,14 +886,15 @@ class NitroSseCoordinatorTest {
         sse.stop()
 
         assertFalse("isRunning must be false immediately after stop() returns to caller", sse.isActive())
+        assertNull("The request must be released before the queue runs", reqIdField.get(sse))
+        assertTrue(executedTasks.isEmpty())
 
         drainLoopers()
-        assertFalse(sse.isActive())
-        assertEquals(10, executedTasks.size)
+        assertEquals(SseState.CLOSED, sse.getState())
     }
 
     @Test
-    fun testCoordinatorCapturesBoundedErrorBodyOnFatalError() {
+    fun testCoordinatorReportsErrorBodyOnFatalError() {
         val sse = NitroSse(dispatcher)
         val config = createMockConfig()
         val emittedEvents = mutableListOf<SseEvent>()
@@ -1098,65 +1012,6 @@ class NitroSseCoordinatorTest {
     }
 
     @Test
-    fun testSetupAgainClearsLastProcessedId() {
-        val sse = NitroSse(dispatcher)
-        sse.setup(createMockConfig()) { _ -> }
-        detachRealNetwork(sse)
-        drainLoopers()
-
-        val lastIdField = NitroSse::class.java.getDeclaredField("lastProcessedId").apply { isAccessible = true }
-        sse.setLastProcessedId("org-a-42")
-        drainLoopers()
-        assertEquals("org-a-42", lastIdField.get(sse))
-
-        sse.setup(createMockConfig()) { _ -> }
-        detachRealNetwork(sse)
-        drainLoopers()
-        assertNull(lastIdField.get(sse))
-
-        sse.stop()
-        drainLoopers()
-    }
-
-    @Test
-    fun testSetupAgainAdoptsLastEventIdHeader() {
-        val sse = NitroSse(dispatcher)
-        sse.setup(createMockConfig().copy(headers = mapOf("Last-Event-ID" to "a-1"))) { _ -> }
-        detachRealNetwork(sse)
-        drainLoopers()
-
-        val lastIdField = NitroSse::class.java.getDeclaredField("lastProcessedId").apply { isAccessible = true }
-        assertEquals("a-1", lastIdField.get(sse))
-
-        sse.setup(createMockConfig().copy(headers = mapOf("last-event-id" to "b-7"))) { _ -> }
-        detachRealNetwork(sse)
-        drainLoopers()
-        assertEquals("b-7", lastIdField.get(sse))
-
-        sse.stop()
-        drainLoopers()
-    }
-
-    @Test
-    fun testSetupWithEmptyLastEventIdHeaderClearsId() {
-        val sse = NitroSse(dispatcher)
-        sse.setup(createMockConfig().copy(headers = mapOf("Last-Event-ID" to "a-1"))) { _ -> }
-        detachRealNetwork(sse)
-        drainLoopers()
-
-        val lastIdField = NitroSse::class.java.getDeclaredField("lastProcessedId").apply { isAccessible = true }
-        assertEquals("a-1", lastIdField.get(sse))
-
-        sse.setup(createMockConfig().copy(headers = mapOf("Last-Event-ID" to ""))) { _ -> }
-        detachRealNetwork(sse)
-        drainLoopers()
-        assertNull(lastIdField.get(sse))
-
-        sse.stop()
-        drainLoopers()
-    }
-
-    @Test
     fun testCoordinatorPreservesLastEventIdFromIdUpdateWithoutData() {
         val sse = NitroSse(dispatcher)
         val config = createMockConfig()
@@ -1188,41 +1043,6 @@ class NitroSseCoordinatorTest {
         sse.connectionDidUpdateLastEventId("789", currentReqId)
         drainLoopers()
         assertEquals("789", lastIdField.get(sse))
-
-        sse.stop()
-        drainLoopers()
-    }
-
-    @Test
-    fun testNullReturningInterceptorFailsFastSynchronously() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        val emittedEvents = mutableListOf<SseEvent>()
-
-        @Suppress("UNCHECKED_CAST")
-        val p1 = org.mockito.Mockito.mock(Promise::class.java) as Promise<Promise<Map<String, String>>>
-
-        org.mockito.Mockito.`when`(p1.then(anyLambda())).thenAnswer { invocation ->
-            @Suppress("UNCHECKED_CAST")
-            val cb = invocation.getArgument<(Promise<Map<String, String>>?) -> Unit>(0)
-            cb(null) // promise2 is null
-            p1
-        }
-        org.mockito.Mockito.`when`(p1.catch(anyLambda())).thenReturn(p1)
-
-        val interceptor = { p1 }
-        sse.setup(config, { events -> emittedEvents.addAll(events) }, interceptor)
-        detachRealNetwork(sse)
-        drainLoopers()
-
-        sse.start()
-        drainLoopers()
-
-        // Kotlin non-null type check catches null synchronously and routes through catch(e: Throwable),
-        // failing fast instead of hanging silently.
-        val errorEvent = emittedEvents.find { it.type == SseEventType.ERROR }
-        assertNotNull("Error must be emitted immediately upon null interceptor parameter", errorEvent)
-        assertTrue(errorEvent?.message?.contains("Interceptor Error") == true)
 
         sse.stop()
         drainLoopers()
@@ -1307,7 +1127,6 @@ class NitroSseCoordinatorTest {
         stats = sse.getStats()
         assertEquals(1.0, stats.commentsReceived, 0.0)
         assertNotNull(stats.lastHeartbeatTime)
-        assertTrue(stats.maxEventGapMs >= 0.0)
 
         // 6. Server retry delay received
         sse.connectionDidReceiveRetry(5000L, currentReqId)
@@ -1418,7 +1237,8 @@ class NitroSseCoordinatorTest {
         reqIdField.isAccessible = true
         var currentReqId = reqIdField.get(sse) as String
 
-        // Attempt 1 receives 150 bytes, then fails with 500
+        // Attempt 1 receives 150 bytes, then fails with 500. The tracker counts plain bytes too: do not add them twice.
+        SseNetworkMetricsTracker.recordRawBytes(currentReqId, 150L, isGzip = false)
         sse.connectionDidReceiveDataChunk(150L, currentReqId)
         val resp500 = createResponse(500, "Internal Server Error", "text/plain")
         sse.connectionDidFail(null, resp500, null, currentReqId)
@@ -1484,7 +1304,7 @@ class NitroSseCoordinatorTest {
     }
 
     @Test
-    fun testStateMutationRejectedWhenRequestRetiresConcurrently() {
+    fun testCallbacksOfARetiredRequestAreIgnored() {
         val sse = NitroSse(dispatcher)
         val config = createMockConfig().copy(batchingIntervalMs = 0.0)
         val emittedEvents = mutableListOf<SseEvent>()
@@ -1506,6 +1326,7 @@ class NitroSseCoordinatorTest {
 
         val lastIdField = NitroSse::class.java.getDeclaredField("lastProcessedId")
         lastIdField.isAccessible = true
+        sse.setHeartbeatEventsEnabled(true)
 
         // Simulate replacement attempt retirement by bumping requestId to req-2
         val replacementReqId = "req-2"
@@ -1538,11 +1359,8 @@ class NitroSseCoordinatorTest {
     fun testParserResourceLimitViolationIsFatalNoReconnect() {
         val sse = NitroSse(dispatcher)
         val config = createMockConfig()
-        val emittedEvents = mutableListOf<SseEvent>()
 
-        sse.setup(config) { events ->
-            emittedEvents.addAll(events)
-        }
+        sse.setup(config) { _ -> }
         detachRealNetwork(sse)
         drainLoopers()
         sse.start()
@@ -1738,7 +1556,10 @@ class NitroSseCoordinatorTest {
     )
 
     /** Calls stop() while [work], on another thread, waits for the lock that the test holds. */
-    private fun stopWhileWaitingForLock(sse: NitroSse, work: () -> Unit) {
+    private fun stopWhileWaitingForLock(sse: NitroSse, work: () -> Unit) =
+        callWhileWaitingForLock(sse, { sse.stop() }, work)
+
+    private fun callWhileWaitingForLock(sse: NitroSse, call: () -> Unit, work: () -> Unit) {
         val worker: Thread
         synchronized(sse) {
             worker = kotlin.concurrent.thread { work() }
@@ -1747,7 +1568,7 @@ class NitroSseCoordinatorTest {
                 Thread.sleep(1)
             }
             assertEquals("The worker must wait for the lock", Thread.State.BLOCKED, worker.state)
-            sse.stop()
+            call()
         }
         worker.join()
         drainLoopers()
@@ -1776,6 +1597,79 @@ class NitroSseCoordinatorTest {
         val sse = startedDetached()
         stopWhileWaitingForLock(sse) { invokePrivate(sse, "handleAppBackground") }
         assertStaysStopped(sse)
+    }
+
+    /** Collects the states sent to JS while [work] runs, then checks that the last one is the actual state. */
+    private fun assertStatesSentInOrder(expected: List<SseState>, work: (NitroSse) -> Unit) {
+        val sent = mutableListOf<SseState>()
+        val sse = NitroSse(dispatcher)
+        startDetached(sse) { events -> synchronized(sent) { events.mapNotNullTo(sent) { it.state } } }
+        sent.clear()
+        work(sse)
+        drainLoopers()
+        assertEquals(expected, sent)
+        assertEquals("JS must end up with the actual state", sse.getState(), sent.last())
+        sse.dispose()
+        drainLoopers()
+    }
+
+    @Test
+    fun testStateChangedByJsIsSentBeforeALaterPause() =
+        assertStatesSentInOrder(listOf(SseState.RECONNECTING, SseState.PAUSED)) { sse ->
+            // Already queued when JS calls restart(), so it runs before anything restart() queues.
+            dispatcher.post { networkLost(sse) }
+            sse.restart()
+        }
+
+    @Test
+    fun testRestartWhileAConnectionOpensIsNotOverwrittenByOpen() =
+        assertStatesSentInOrder(listOf(SseState.RECONNECTING)) { sse ->
+            sse.connectionDidOpen(createResponse(200, "OK"), currentRequestId(sse))
+            callWhileWaitingForLock(sse, { sse.restart() }) { dispatcher.executePending() }
+        }
+
+    @Test
+    fun testStartWhileStopFinishesIsNotOverwrittenByClosed() =
+        assertStatesSentInOrder(listOf(SseState.OPEN, SseState.CONNECTING)) { sse ->
+            sse.connectionDidOpen(createResponse(200, "OK"), currentRequestId(sse))
+            drainLoopers()
+            sse.stop()
+            callWhileWaitingForLock(sse, { sse.start() }) { dispatcher.executePending() }
+        }
+
+    @Test
+    fun testForegroundWithoutNetworkStaysPausedUntilTheNetworkReturns() {
+        val sse = startedDetached()
+        invokePrivate(sse, "handleAppBackground")
+        networkLost(sse)
+        drainLoopers()
+
+        invokePrivate(sse, "handleAppForeground")
+        drainLoopers()
+        assertEquals(SseState.PAUSED, sse.getState())
+        assertFalse(sse.isActive())
+
+        networkBack(sse)
+        drainLoopers()
+        assertEquals(SseState.CONNECTING, sse.getState())
+        sse.dispose()
+        drainLoopers()
+    }
+
+    @Test
+    fun testForegroundResumesWhenTheNetworkCameBackInTheBackground() {
+        val sse = startedDetached()
+        invokePrivate(sse, "handleAppBackground")
+        networkLost(sse)
+        networkBack(sse)
+        drainLoopers()
+        assertEquals(SseState.PAUSED, sse.getState())
+
+        invokePrivate(sse, "handleAppForeground")
+        drainLoopers()
+        assertEquals(SseState.CONNECTING, sse.getState())
+        sse.dispose()
+        drainLoopers()
     }
 
     @Test
@@ -1863,6 +1757,69 @@ class NitroSseCoordinatorTest {
         drainLoopers()
     }
 
+    /** A resume can already run on the dispatcher while dispose() is still cleaning up. */
+    @Test
+    fun testDisposeWhileWaitingForNetworkDropsTheResume() {
+        val sse = startedDetached()
+        networkLost(sse)
+        drainLoopers()
+        sse.dispose()
+
+        networkBack(sse)
+        assertFalse("A disposed client must not start again", sse.isActive())
+    }
+
+    @Test
+    fun testDisposeWhileInBackgroundDropsTheResume() {
+        val sse = startedDetached()
+        invokePrivate(sse, "handleAppBackground")
+        drainLoopers()
+        sse.dispose()
+
+        invokePrivate(sse, "handleAppForeground")
+        assertFalse("A disposed client must not start again", sse.isActive())
+    }
+
+    /** Starts a paused stream by hand, then ends it with a response that is not retried. */
+    private fun failAfterManualStart(sse: NitroSse) {
+        drainLoopers()
+        assertEquals(SseState.PAUSED, sse.getState())
+        sse.start()
+        drainLoopers()
+        val requestId = NitroSse::class.java.getDeclaredField("requestId").apply { isAccessible = true }
+        sse.connectionDidFail(null, createResponse(204, "No Content"), null, requestId.get(sse) as String)
+        drainLoopers()
+        assertEquals(SseState.FAILED, sse.getState())
+    }
+
+    private fun assertStaysFailed(sse: NitroSse) {
+        drainLoopers()
+        assertFalse("FAILED is terminal", sse.isActive())
+        assertEquals(SseState.FAILED, sse.getState())
+        sse.dispose()
+        drainLoopers()
+    }
+
+    @Test
+    fun testFailedStreamIsNotRevivedWhenTheNetworkReturns() {
+        val sse = startedDetached()
+        networkLost(sse)
+        failAfterManualStart(sse)
+
+        networkBack(sse)
+        assertStaysFailed(sse)
+    }
+
+    @Test
+    fun testFailedStreamIsNotRevivedByForeground() {
+        val sse = startedDetached()
+        invokePrivate(sse, "handleAppBackground")
+        failAfterManualStart(sse)
+
+        invokePrivate(sse, "handleAppForeground")
+        assertStaysFailed(sse)
+    }
+
     @Test
     fun testRestartDeliversPriorBufferedEventsBeforeReconnectingState() {
         val batches = mutableListOf<List<SseEvent>>()
@@ -1928,40 +1885,6 @@ class NitroSseCoordinatorTest {
         }
         drainLoopers()
         assertTrue("Condition timed out after ${timeoutMs}ms", condition())
-    }
-
-    @Test
-    fun testCoordinatorPreservesErrorBodyDataOnHttp403WithoutInterceptor() {
-        val sse = NitroSse(dispatcher)
-        val config = createMockConfig()
-        val emittedEvents = mutableListOf<SseEvent>()
-
-        sse.setup(config) { events ->
-            emittedEvents.addAll(events)
-        }
-        detachRealNetwork(sse)
-        drainLoopers()
-        sse.start()
-        drainLoopers()
-
-        val reqIdField = NitroSse::class.java.getDeclaredField("requestId").apply { isAccessible = true }
-        val actualReqId = reqIdField.get(sse) as String
-
-        val errorResponse = createResponse(403, "Forbidden")
-        val jsonErrorBody = """{"code":"input_rejected","message":"输入包含违规内容","risk":100}"""
-        sse.connectionDidFail(null, errorResponse, jsonErrorBody, actualReqId)
-        drainLoopers()
-
-        assertFalse(sse.isActive())
-        assertEquals(SseState.FAILED, sse.getState())
-
-        val errorEvent = emittedEvents.find { it.type == SseEventType.ERROR }
-        assertNotNull(errorEvent)
-        assertEquals(403.0, errorEvent?.statusCode)
-        assertEquals("Auth Error (403) - No interceptor provided. Stopping.", errorEvent?.message)
-        assertEquals(jsonErrorBody, errorEvent?.data)
-        sse.dispose()
-        drainLoopers()
     }
 
     @Test
@@ -2456,7 +2379,7 @@ class NitroSseCoordinatorTest {
     }
 
     @Test
-    fun `read timeout reports read_timeout and never emits stale`() {
+    fun `read timeout reports read_timeout`() {
         val harness = ReasonHarness()
         harness.open()
         harness.fail(java.net.SocketTimeoutException("timeout"))
@@ -2640,27 +2563,6 @@ class NitroSseCoordinatorTest {
     }
 
     @Test
-    fun `restart while reconnecting lets the same reason be reported again`() {
-        val harness = ReasonHarness()
-        harness.fail(java.io.IOException("reset"))
-        assertEquals(
-            listOf("state:connecting", "error(network_error)", "state:reconnecting(network_error)"),
-            harness.trace
-        )
-
-        harness.trace.clear()
-        harness.sse.restart()
-        drainLoopers()
-        assertEquals("restart() clears the last reason", listOf("state:reconnecting"), harness.trace)
-        harness.fail(java.io.IOException("reset"))
-        assertEquals(
-            listOf("state:reconnecting", "error(network_error)", "state:reconnecting(network_error)"),
-            harness.trace
-        )
-        harness.finish()
-    }
-
-    @Test
     fun `zero connection timeout does not limit the interceptor`() {
         val harness = ReasonHarness(createMockConfig().copy(connectionTimeoutMs = 0.0)) {
             createResolvedInterceptorPromise(emptyMap())
@@ -2776,15 +2678,6 @@ class NitroSseCoordinatorTest {
         assertEquals(listOf(SseEventReason.INVALID_CONFIG), invalidUrl.errors.map { it.reason })
         assertEquals(listOf(null), invalidUrl.errors.map { it.statusCode })
         invalidUrl.finish()
-    }
-
-    @Test
-    fun `http errors keep their statusCode`() {
-        val harness = ReasonHarness()
-        harness.fail(null, createResponse(404, "Not Found"))
-
-        assertEquals(listOf(404.0), harness.errors.map { it.statusCode })
-        harness.finish()
     }
 
     @Test

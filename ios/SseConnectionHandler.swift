@@ -20,32 +20,6 @@ protocol SseConnectionDelegate: AnyObject {
     func connectionShouldPauseReading(attemptVersion: Int) -> Bool
 }
 
-extension SseConnectionDelegate {
-    func connectionDidFail(error: Error, attemptVersion: Int) {
-        connectionDidFail(error: error, response: nil, errorBody: nil, attemptVersion: attemptVersion)
-    }
-
-    func connectionDidFail(error: Error, response: HTTPURLResponse?, attemptVersion: Int) {
-        connectionDidFail(error: error, response: response, errorBody: nil, attemptVersion: attemptVersion)
-    }
-
-    func connectionDidReceiveRetry(retryMs: Int64, attemptVersion: Int) {}
-
-    func connectionDidUpdateLastEventId(id: String?, attemptVersion: Int) {}
-
-    func connectionDidReceiveDataChunk(
-        rawWireBytes: Int64,
-        decompressedBytes: Int64?,
-        attemptVersion: Int
-    ) {}
-
-    func connectionDidParseLines(count: Int, attemptVersion: Int) {}
-
-    func connectionDidEncounterParseError(attemptVersion: Int) {}
-
-    func connectionShouldPauseReading(attemptVersion: Int) -> Bool { return false }
-}
-
 /// Maximum bytes to read from HTTP error responses to prevent Out-Of-Memory errors.
 private let maxErrorBodyBytes: Int = 8192
 
@@ -458,6 +432,13 @@ extension RealSseEventSource: SseEventParserDelegate {
 /// Factory creating native `RealSseEventSource` instances configured with custom timeouts, headers, and HTTP methods.
 enum SseConnectionHandler {
 
+    /// `text` as a header value that sends its UTF-8 bytes. URLSession sends each character as one byte and cuts the
+    /// value off at the first one above U+00FF, so the result has one character per byte.
+    /// React Native DevTools therefore shows non-ASCII values garbled. Only the display is wrong, not what is sent.
+    private static func utf8HeaderValue(_ text: String) -> String {
+        return String(String.UnicodeScalarView(text.utf8.map { Unicode.Scalar($0) }))
+    }
+
     /// Constructs a standardized and sanitized URLRequest for SSE streaming.
     static func createRequest(
         url: URL,
@@ -475,14 +456,11 @@ enum SseConnectionHandler {
         }
 
         for (key, value) in headers {
-            request.setValue(value, forHTTPHeaderField: key)
+            request.setValue(utf8HeaderValue(value), forHTTPHeaderField: key)
         }
 
         if let lastId = lastProcessedId, !lastId.isEmpty {
-            // The ID comes from the server, which may use any UTF-8. URLSession sends each character of a header
-            // value as one byte and cuts the value off at the first one above U+00FF, so pass one character per byte.
-            let bytes = String(String.UnicodeScalarView(lastId.utf8.map { Unicode.Scalar($0) }))
-            request.setValue(bytes, forHTTPHeaderField: "Last-Event-ID")
+            request.setValue(utf8HeaderValue(lastId), forHTTPHeaderField: "Last-Event-ID")
         }
 
         if request.value(forHTTPHeaderField: "Accept") == nil {

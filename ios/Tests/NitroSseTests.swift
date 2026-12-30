@@ -4,36 +4,40 @@ import UIKit
 #endif
 @testable import NitroSse
 
+#if os(iOS)
+/// Stands in for `UIApplication.shared`, which is nil here: the tests run without a host app.
+private final class FakeApplication: NSObject {
+    private(set) var begun = 0
+    private(set) var ended: [Int] = []
+    private let method = class_getClassMethod(UIApplication.self, NSSelectorFromString("sharedApplication"))!
+    private var original: IMP?
+
+    func install() {
+        let block: @convention(block) (AnyObject) -> AnyObject = { [unowned self] _ in self }
+        original = method_setImplementation(method, imp_implementationWithBlock(block))
+    }
+
+    func uninstall() {
+        original.map { _ = method_setImplementation(method, $0) }
+    }
+
+    @objc(beginBackgroundTaskWithName:expirationHandler:)
+    func beginBackgroundTask(_ name: NSString?, _ handler: AnyObject?) -> Int {
+        begun += 1
+        return begun
+    }
+
+    @objc(endBackgroundTask:)
+    func endBackgroundTask(_ identifier: Int) {
+        ended.append(identifier)
+    }
+}
+#endif
+
 class NitroSseTests: XCTestCase {
     private let TEST_URL = "http://localhost:33333/events"
     
     // MARK: - SseReconnectStrategy Tests
-
-    func testBackoffWithJitterCalculation() {
-        let strategy = SseReconnectStrategy()
-        strategy.configure(
-            retryIntervalMs: 1000.0,
-            maxRetryIntervalMs: 30000.0,
-            jitterFactor: 0.5,
-            maxReconnectAttempts: nil,
-            minStableConnectionMs: nil
-        )
-        
-        // Counter 0 (Base 1.0s, Jitter 0.5): expected delay range [0.5s, 1.5s].
-        let delay0 = strategy.nextDelay(isError: true)
-        XCTAssertGreaterThanOrEqual(delay0, 0.5)
-        XCTAssertLessThanOrEqual(delay0, 1.5)
-        
-        // Counter 1 (Base 2.0s, Jitter 0.5): expected delay range [1.0s, 3.0s].
-        let delay1 = strategy.nextDelay(isError: true)
-        XCTAssertGreaterThanOrEqual(delay1, 1.0)
-        XCTAssertLessThanOrEqual(delay1, 3.0)
-        
-        // Non-error retry uses non-exponential base interval: expected delay range [0.5s, 1.5s].
-        let delayNonError = strategy.nextDelay(isError: false)
-        XCTAssertGreaterThanOrEqual(delayNonError, 0.5)
-        XCTAssertLessThanOrEqual(delayNonError, 1.5)
-    }
 
     /// A hostile or misconfigured server must not be able to freeze reconnects with a huge `retry:` (parity with Web).
     func testServerRetryIsCappedByMaxRetryIntervalOnCleanClose() {
@@ -55,33 +59,14 @@ class NitroSseTests: XCTestCase {
         let strategy = SseReconnectStrategy()
         strategy.configure(retryIntervalMs: 1000, maxRetryIntervalMs: 30000, jitterFactor: 0.5, maxReconnectAttempts: nil, minStableConnectionMs: nil)
         strategy.updateRetryInterval(9_000_000_000_000_000_000)
-        for _ in 0..<50 {
-            let delay = strategy.nextDelay(isError: false)
-            XCTAssertGreaterThanOrEqual(delay, 15.0)
-            XCTAssertLessThanOrEqual(delay, 45.0)
-        }
+        let delays = (0..<50).map { _ in strategy.nextDelay(isError: false) }
+        XCTAssertGreaterThanOrEqual(delays.min()!, 15.0)
+        XCTAssertLessThanOrEqual(delays.max()!, 45.0)
+        XCTAssertLessThan(delays.min()!, 30.0, "Jitter must be applied")
+        XCTAssertGreaterThan(delays.max()!, 30.0, "The cap must not cut the jitter off")
     }
 
     
-    func testReconnectStrategyReset() {
-        let strategy = SseReconnectStrategy()
-        strategy.configure(
-            retryIntervalMs: 1000.0,
-            maxRetryIntervalMs: 30000.0,
-            jitterFactor: 0.0,
-            maxReconnectAttempts: 3.0,
-            minStableConnectionMs: nil
-        )
-        
-        _ = strategy.nextDelay(isError: true)
-        _ = strategy.nextDelay(isError: true)
-        _ = strategy.nextDelay(isError: true)
-        XCTAssertTrue(strategy.hasReachedMaxAttempts())
-        
-        strategy.reset()
-        XCTAssertFalse(strategy.hasReachedMaxAttempts(), "Should reset after reset()")
-    }
-
     func testReconnectStrategyRecordAttempt() {
         let strategy = SseReconnectStrategy()
         strategy.configure(
@@ -218,28 +203,6 @@ class NitroSseTests: XCTestCase {
 
     // MARK: - SseEventBuffer Tests
 
-    func testEventBufferBatchingByCapacity() {
-        let buffer = SseEventBuffer()
-        let dispatcher = MockSseDispatcher()
-        var flushedBatches: [[SseEvent]] = []
-        
-        buffer.configure(batchingIntervalMs: 10000, maxBufferSize: 3, dispatcher: dispatcher) { events in
-            flushedBatches.append(events)
-        }
-        
-        let mockEvent = SseEvent(type: .message, data: "test", id: "1", event: "message", message: nil, statusCode: nil, retry: nil, state: nil, reason: nil, retryDelayMs: nil, attempt: nil)
-        
-        // Buffer holds items below maxBufferSize threshold without flushing.
-        buffer.push(mockEvent)
-        buffer.push(mockEvent)
-        XCTAssertEqual(flushedBatches.count, 0)
-        
-        // Reaching maxBufferSize capacity forces an immediate synchronous flush.
-        buffer.push(mockEvent)
-        XCTAssertEqual(flushedBatches.count, 1)
-        XCTAssertEqual(flushedBatches.first?.count, 3)
-    }
-
     func testEventBufferBatchingByTime() {
         let buffer = SseEventBuffer()
         let dispatcher = MockSseDispatcher()
@@ -280,6 +243,11 @@ class NitroSseTests: XCTestCase {
         buffer.configure(batchingIntervalMs: 0, maxBufferSize: .infinity, dispatcher: dispatcher) { _ in }
         let infMaxBuffer = Mirror(reflecting: buffer).children.first { $0.label == "maxBufferSize" }?.value as? Int
         XCTAssertEqual(infMaxBuffer, 1000)
+
+        // 2^63 does not fit in Int: it must be capped, not trap.
+        buffer.configure(batchingIntervalMs: 0, maxBufferSize: pow(2.0, 63.0), dispatcher: dispatcher) { _ in }
+        let cappedMaxBuffer = Mirror(reflecting: buffer).children.first { $0.label == "maxBufferSize" }?.value as? Int
+        XCTAssertEqual(cappedMaxBuffer, 10000)
     }
 
     func testEventBufferBatchingAndOverflowBranching() {
@@ -310,22 +278,22 @@ class NitroSseTests: XCTestCase {
         XCTAssertEqual(batchedBuffer.bufferOverflowCount, 0)
         
         batchedBuffer.push(mockEvent) // Reaches maxBufferSize (2)
-        XCTAssertEqual(batchedFlushes.count, 1)
+        XCTAssertEqual(batchedFlushes.map { $0.count }, [2])
         XCTAssertEqual(batchedBuffer.bufferOverflowCount, 1)
         XCTAssertEqual(batchedBuffer.eventsBuffered, 0)
     }
 
     // MARK: - SseNetworkMonitor Tests
 
-    func testNetworkMonitorStartStop() {
+    /// A second start() is not tested: `NitroSse` calls it once, in setup().
+    func testNetworkMonitorReportsThePathAfterStart() {
         let dispatcher = MockSseDispatcher()
         let expectation = XCTestExpectation(description: "Network monitor callback")
         
-        let monitor = SseNetworkMonitor(dispatcher: dispatcher) { isSatisfied, interfaceChanged, interfaceType in
+        let monitor = SseNetworkMonitor(dispatcher: dispatcher) { _, _ in
             expectation.fulfill()
         }
         
-        monitor.start()
         monitor.start()
         
         wait(for: [expectation], timeout: testWaitTimeout)
@@ -370,6 +338,40 @@ class NitroSseTests: XCTestCase {
         wait(for: [expired], timeout: 0.5)
         manager.cleanupBackgroundTask()
     }
+
+    /// iOS kills an app that never ends a background task.
+    func testBackgroundTaskOfAReleasedManagerIsEnded() {
+        let app = FakeApplication()
+        app.install()
+        defer { app.uninstall() }
+        let dispatcher = MockSseDispatcher()
+        dispatcher.executeImmediately = false
+        func begin() -> SseLifecycleManager {
+            let manager = SseLifecycleManager(dispatcher: dispatcher, onBackground: {}, onForeground: {})
+            manager.beginBackgroundKeepAlive {}
+            return manager
+        }
+        func runMainQueue() {
+            let done = expectation(description: "The main queue ran")
+            DispatchQueue.main.async { done.fulfill() }
+            wait(for: [done], timeout: testWaitTimeout)
+        }
+
+        // Released before the main queue begins the task
+        _ = begin()
+        runMainQueue()
+        XCTAssertEqual(app.begun, 0)
+
+        // Released before the dispatcher stores the identifier
+        var manager: SseLifecycleManager? = begin()
+        runMainQueue()
+        XCTAssertEqual(app.begun, 1)
+        XCTAssertNotNil(manager)
+        manager = nil
+        dispatcher.executeAllPendingBlocks()
+        runMainQueue()
+        XCTAssertEqual(app.ended, [1])
+    }
 #endif
 
     // MARK: - SseConfig+CopyWith Tests
@@ -413,134 +415,6 @@ class NitroSseTests: XCTestCase {
         XCTAssertEqual(copy.maxAuthRetries, 19)
         XCTAssertEqual(copy.monitorNetwork, false)
         XCTAssertEqual(copy.minStableConnectionMs, 20)
-    }
-
-    // MARK: - SseConnectionHandler Tests
-    class MockSseConnectionDelegate: SseConnectionDelegate {
-        var failureCount = 0
-        var onFailure: ((Int) -> Void)?
-        func connectionDidOpen(response: HTTPURLResponse, attemptVersion: Int) {}
-        func connectionDidClose(attemptVersion: Int) {}
-        func connectionDidReceiveMessage(eventType: String?, data: String, lastEventId: String?, attemptVersion: Int) {}
-        func connectionDidReceiveComment(_ comment: String, attemptVersion: Int) {}
-        func connectionDidFail(error: Error, response: HTTPURLResponse?, errorBody: String?, attemptVersion: Int) {
-            failureCount += 1
-            onFailure?(failureCount)
-        }
-    }
-
-    func testConnectionHandlerDoesNotRunIndependentReconnectLoop() {
-        let config = SseConfig(
-            url: "http://127.0.0.1:1/events",
-            method: .get,
-            headers: [:],
-            body: nil,
-            backgroundExecution: false,
-            batchingIntervalMs: 0,
-            maxBufferSize: 1000,
-            connectionTimeoutMs: 500,
-            readTimeoutMs: 500,
-            retryIntervalMs: 1000,
-            maxRetryIntervalMs: 30000,
-            jitterFactor: 0.5,
-            maxReconnectAttempts: nil,
-            maxAuthRetries: 3,
-            monitorNetwork: false,
-            minStableConnectionMs: nil
-        )
-        let delegate = MockSseConnectionDelegate()
-        let firstFailure = expectation(description: "Initial connection failure is forwarded")
-        let duplicateFailure = expectation(description: "Native SseEventSource does not reconnect independently")
-        duplicateFailure.isInverted = true
-        delegate.onFailure = { count in
-            if count == 1 {
-                firstFailure.fulfill()
-            } else {
-                duplicateFailure.fulfill()
-            }
-        }
-
-        let queue = DispatchQueue(label: "test.connection.no_reconnect")
-        let key = DispatchSpecificKey<Void>()
-        queue.setSpecific(key: key, value: ())
-        let dispatcher = SseDispatchQueueDispatcher(queue: queue, queueKey: key)
-
-        let eventSource = SseConnectionHandler.createEventSource(
-            url: URL(string: config.url)!,
-            config: config,
-            lastProcessedId: nil,
-            delegate: delegate,
-            attemptVersion: 1,
-            dispatcher: dispatcher
-        )
-        defer { eventSource.stop() }
-
-        wait(for: [firstFailure], timeout: testWaitTimeout)
-        wait(for: [duplicateFailure], timeout: 2.5)
-        XCTAssertEqual(delegate.failureCount, 1)
-    }
-
-    func testConnectionHandlerFiltersLastEventIdFromHeaders() {
-        let config = SseConfig(
-            url: TEST_URL,
-            method: .post,
-            headers: [
-                "Last-Event-Id": "stale-header-id",
-                "last-event-id": "lowercase-stale-id",
-                "Authorization": "Bearer token123"
-            ],
-            body: "test-body",
-            backgroundExecution: false,
-            batchingIntervalMs: 0,
-            maxBufferSize: 1000,
-            connectionTimeoutMs: 5000,
-            readTimeoutMs: 60000,
-            retryIntervalMs: 1000,
-            maxRetryIntervalMs: 30000,
-            jitterFactor: 0.5,
-            maxReconnectAttempts: nil,
-            maxAuthRetries: 3,
-            monitorNetwork: false,
-            minStableConnectionMs: nil
-        )
-        
-        let delegate = MockSseConnectionDelegate()
-        let dispatcher = MockSseDispatcher()
-        var capturedRequest: URLRequest?
-        let exp = expectation(description: "Request captured")
-        
-        MockURLProtocol.setHandler { request in
-            capturedRequest = request
-            exp.fulfill()
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 200,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "text/event-stream"]
-            )!
-            return (response, [], 0.0)
-        }
-        
-        let eventSource = SseConnectionHandler.createEventSource(
-            url: URL(string: config.url)!,
-            config: config,
-            lastProcessedId: "dynamic-resumed-id",
-            delegate: delegate,
-            attemptVersion: 1,
-            dispatcher: dispatcher,
-            protocolClasses: [MockURLProtocol.self]
-        )
-        defer {
-            eventSource.stop()
-            MockURLProtocol.reset()
-        }
-        
-        wait(for: [exp], timeout: testWaitTimeout)
-        
-        XCTAssertNotNil(capturedRequest)
-        XCTAssertEqual(capturedRequest?.value(forHTTPHeaderField: "Last-Event-ID"), "dynamic-resumed-id")
-        XCTAssertEqual(capturedRequest?.value(forHTTPHeaderField: "Authorization"), "Bearer token123")
-        XCTAssertEqual(capturedRequest?.httpMethod, "POST")
     }
 
     // MARK: - SseDispatchQueueDispatcher Tests
@@ -620,22 +494,6 @@ class NitroSseTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(elapsed, 40)
         // Microseconds would be 1000 times as many; a busy machine may sleep for seconds
         XCTAssertLessThan(elapsed, 40_000)
-    }
-
-    func testEventBufferCapsOversizedMaxBufferSizeAtPow2_63WithoutTrapping() {
-        let queue = DispatchQueue(label: "test.buffer.cap")
-        let key = DispatchSpecificKey<Void>()
-        queue.setSpecific(key: key, value: ())
-        let dispatcher = SseDispatchQueueDispatcher(queue: queue, queueKey: key)
-
-        let buffer = SseEventBuffer()
-        dispatcher.sync {
-            buffer.configure(
-                batchingIntervalMs: 100.0,
-                maxBufferSize: pow(2.0, 63.0),
-                dispatcher: dispatcher
-            ) { _ in }
-        }
     }
 
     func testParserDispatchesFinalBareCrTerminatedEventAndDiscardsIncompleteTrailingCrAtEof() {

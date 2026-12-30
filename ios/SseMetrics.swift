@@ -38,15 +38,6 @@ internal struct SseMetrics {
     private var lastErrorTime: Double?
     private var lastErrorCode: String?
 
-    mutating func resetSessionByteCounters() {
-        sessionRawBytesBase = 0
-        currentTaskRawBytes = 0
-        sessionDecompressedBytesBase = 0
-        currentTaskDecompressedBytes = 0
-        rawBytesReceived = 0
-        decompressedBytesReceived = nil
-    }
-
     mutating func recordConnectionAttemptStart(now: Double) {
         connectionAttempts += 1
         connectionAttemptStartTime = now
