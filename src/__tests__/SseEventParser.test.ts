@@ -70,15 +70,12 @@ describe('SseEventParser', () => {
   });
 
   test('handles CRLF split across chunk boundary', () => {
-    parser.feed('data: chunked_message\r');
-    expect(delegate.onEvent).not.toHaveBeenCalled();
-
-    parser.feed('\n\n');
-    expect(delegate.onEvent).toHaveBeenCalledWith(
-      undefined,
-      undefined,
-      'chunked_message'
-    );
+    // The LF must not count as a second, empty line, which would end the event early
+    parser.feed('data: a\r');
+    parser.feed('\ndata: b\r\n\r\n');
+    expect(delegate.onEvent.mock.calls).toEqual([
+      [undefined, undefined, 'a\nb'],
+    ]);
   });
 
   test('handles bare CR split across chunk boundary followed by text', () => {
@@ -158,13 +155,22 @@ describe('SseEventParser', () => {
   test('triggers parse error and discards when single line exceeds MAX_SSE_LINE_LENGTH', () => {
     const hugeLine = 'data: ' + 'x'.repeat(MAX_SSE_LINE_LENGTH + 10) + '\n';
     parser.feed(hugeLine);
-    expect(delegate.onParseError).toHaveBeenCalled();
+    expect(delegate.onParseError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining('SSE line exceeded'),
+      })
+    );
   });
 
   test('triggers parse error and discards when dataBuffer exceeds MAX_SSE_EVENT_DATA_SIZE', () => {
-    const hugeData = 'x'.repeat(MAX_SSE_EVENT_DATA_SIZE + 10);
-    parser.feed(`data: ${hugeData}\n\n`);
-    expect(delegate.onParseError).toHaveBeenCalled();
+    // Each line is within the line limit; only the joined data is too long
+    const half = 'x'.repeat(MAX_SSE_EVENT_DATA_SIZE / 2);
+    parser.feed(`data: ${half}\ndata: ${half}\n\n`);
+    expect(delegate.onParseError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining('SSE event data exceeded'),
+      })
+    );
     expect(delegate.onEvent).not.toHaveBeenCalled();
   });
 
@@ -194,11 +200,11 @@ describe('SseEventParser', () => {
 
   test('handles colonless fields per WHATWG specification', () => {
     // Colonless 'data' line appends empty string; colonless 'event' resets eventType
-    parser.feed('data\nevent\n\n');
+    parser.feed('event: x\ndata\nevent\n\n');
     expect(delegate.onEvent).toHaveBeenCalledWith(undefined, undefined, '');
   });
 
-  test('Issue 2.6 repro: aborts parser and rejects subsequent chunks when trailing unclosed fragment exceeds MAX_SSE_LINE_LENGTH', () => {
+  test('aborts parser and rejects subsequent chunks when trailing unclosed fragment exceeds MAX_SSE_LINE_LENGTH', () => {
     const hugeTrailing =
       'data: valid\n\n' + 'x'.repeat(MAX_SSE_LINE_LENGTH + 10);
     parser.feed(hugeTrailing);
@@ -214,7 +220,7 @@ describe('SseEventParser', () => {
     );
   });
 
-  test('Issue 2.6 repro: aborts parser on slow-path trailing unclosed fragment exceeding MAX_SSE_LINE_LENGTH', () => {
+  test('aborts parser on slow-path trailing unclosed fragment exceeding MAX_SSE_LINE_LENGTH', () => {
     parser.feed('data: valid\r\n\r\n');
     parser.feed(':\r' + 'x'.repeat(MAX_SSE_LINE_LENGTH + 10));
     expect(delegate.onParseError).toHaveBeenCalledTimes(1);

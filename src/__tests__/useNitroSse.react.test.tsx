@@ -204,6 +204,62 @@ describe('useNitroSse in React', () => {
     expect(result.reason).toBeUndefined();
   });
 
+  it.each(['onError', 'onStateChange'] as const)(
+    'retries only once when %s keeps calling setHeaders() for a creation that cannot succeed',
+    async (callback) => {
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      const failures = jest.fn(() => {
+        // Without a limit in the hook this would recurse until the stack overflows
+        if (failures.mock.calls.length < 20) result.setHeaders({ A: '1' });
+      });
+      await render(<Stream options={{ url: '' }} />);
+      await render(
+        <Stream
+          options={{ url: 'ws://localhost/events', [callback]: failures }}
+        />
+      );
+
+      expect(failures).toHaveBeenCalledTimes(2);
+      expect(result.state).toBe('failed');
+      expect(drivers).toHaveLength(0);
+    }
+  );
+
+  it('reports the failure before the retry when onError replaces the headers', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const headers = 'Bearer token' as unknown as Record<string, string>;
+    const states: SseState[] = [];
+    const callbacks = {
+      onError: () => result.setHeaders({ Authorization: 'token' }),
+      onStateChange: (state: SseState) => states.push(state),
+    };
+    await render(<Stream options={{ url: '', headers, ...callbacks }} />);
+    await render(<Stream options={{ url: TEST_URL, headers, ...callbacks }} />);
+
+    expect(states).toEqual(['failed', 'connecting']);
+    expect(drivers).toHaveLength(1);
+    expect(drivers[0]?.headers).toEqual({ Authorization: 'token' });
+    expect(result.state).toBe('connecting');
+    expect(result.reason).toBeUndefined();
+  });
+
+  it('can still retry after console.error threw while a failure was reported', async () => {
+    jest.spyOn(console, 'error').mockImplementation((message) => {
+      if (String(message).includes('error in onError')) throw new Error('log');
+    });
+    const onError = jest.fn();
+    await render(
+      <Stream options={{ url: 'ws://localhost/events', onError }} />
+    );
+    onError.mockImplementationOnce(() => {
+      throw new Error('callback');
+    });
+    expect(() => result.setHeaders({ A: '1' })).toThrow('log');
+
+    await act(async () => result.setHeaders({ A: '2' }));
+    expect(onError).toHaveBeenCalledTimes(3);
+  });
+
   it('does not create a client when setHeaders() is called after unmount', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const headers = 'Bearer token' as unknown as Record<string, string>;

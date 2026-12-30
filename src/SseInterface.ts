@@ -409,7 +409,9 @@ export interface SseClient {
    * Register a lifecycle listener. The names 'open', 'error', 'close', 'heartbeat' and 'state' only
    * receive events of that `type`; a server event with one of these names is delivered to 'message'
    * listeners.
-   * @returns A function that removes the listener. It does nothing once the client is disposed.
+   * A function added twice is still called once per event.
+   * @returns A function that undoes this call. A function added twice stays until both are undone, or until
+   * `removeEventListener()` removes it at once. It does nothing once the client is disposed.
    */
   addEventListener<K extends keyof SseLifecycleEventMap>(
     type: K,
@@ -418,6 +420,7 @@ export interface SseClient {
   /**
    * Register a listener for server events: 'message', or a custom SSE event name (from the 'event:'
    * field).
+   * @returns A function that undoes this call, as for lifecycle listeners.
    */
   addEventListener<TData = unknown, K extends string = string>(
     type: SseServerEventName<K>,
@@ -426,6 +429,7 @@ export interface SseClient {
   /**
    * Register one listener for a name that may be a lifecycle name or a server event name, such as a
    * variable of type `SseEventType`. Narrow the event by `type`.
+   * @returns A function that undoes this call, as for lifecycle listeners.
    */
   addEventListener<TData = unknown>(
     type: string,

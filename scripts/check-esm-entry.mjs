@@ -4,6 +4,8 @@
 // 3. The package and its `/web` subpath import by name in Node, as in server-side rendering: `exports` picks
 //    the Web entry for both.
 // 4. No built file points at a source map: the package does not publish them.
+// 5. The same as 1 for the type files in lib/typescript: with `moduleResolution` `node16` or `nodenext`,
+//    TypeScript otherwise loses the types without an error. Every `types` entry of package.json must exist.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -26,7 +28,8 @@ const show = (file) => relative(output, file);
 const isFile = (file) => existsSync(file) && statSync(file).isFile();
 
 function specifiersOf(file) {
-  // Comments may quote import statements (usage examples)
+  // Comments may quote import statements (usage examples). Comments after code and CRLF line ends are not
+  // handled: the build emits neither.
   const code = readFileSync(file, 'utf8').replace(
     /^[ \t]*(?:\/\*[\s\S]*?\*\/|\/\/.*)/gm,
     ''
@@ -106,19 +109,55 @@ try {
   failures.push(`${webEntry} cannot be imported: ${error.message}`);
 }
 
-const { name: packageName } = JSON.parse(
-  readFileSync(join(root, 'package.json'), 'utf8')
-);
+const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const packageName = manifest.name;
 for (const specifier of [packageName, `${packageName}/web`]) {
   try {
     const entry = import.meta.resolve(specifier);
     if (entry !== pathToFileURL(join(output, webEntry)).href) {
-      failures.push(`Node resolves '${specifier}' to ${entry}, not ${webEntry}`);
+      failures.push(
+        `Node resolves '${specifier}' to ${entry}, not ${webEntry}`
+      );
     }
     await import(specifier);
     console.log(`Imported '${specifier}' in Node`);
   } catch (error) {
     failures.push(`'${specifier}' cannot be imported: ${error.message}`);
+  }
+}
+
+/** Every `types` path in the `exports` of package.json. */
+function typeEntriesOf(node) {
+  if (typeof node !== 'object' || node === null) return [];
+  return Object.entries(node).flatMap(([key, value]) =>
+    key === 'types' ? [value] : typeEntriesOf(value)
+  );
+}
+for (const entry of new Set([
+  manifest.types,
+  ...typeEntriesOf(manifest.exports),
+])) {
+  if (!isFile(join(root, entry))) {
+    failures.push(`package.json names '${entry}', which is not built`);
+  }
+}
+
+const types = join(root, 'lib', 'typescript');
+const typeFiles = readdirSync(types, { recursive: true }).filter((name) =>
+  name.endsWith('.d.ts')
+);
+for (const name of typeFiles) {
+  for (const specifier of specifiersOf(join(types, name))) {
+    if (!specifier.startsWith('.')) continue;
+    const target = resolve(dirname(join(types, name)), specifier);
+    if (
+      !specifier.endsWith('.js') ||
+      !isFile(target.replace(/\.js$/, '.d.ts'))
+    ) {
+      failures.push(
+        `${name}: '${specifier}' is not a fully specified path to a type file`
+      );
+    }
   }
 }
 

@@ -55,7 +55,7 @@
   "scripts": {
     "example": "yarn workspace react-native-nitro-sse-example",
     "clean": "del-cli android/build example/android/build example/android/app/build example/ios/build lib",
-    "prepare": "bob build && node scripts/strip-declaration-maps.mjs",
+    "prepare": "bob build && node scripts/fix-declarations.mjs",
     "nitrogen": "nitrogen",
     "typecheck": "tsc",
     "test": "jest",

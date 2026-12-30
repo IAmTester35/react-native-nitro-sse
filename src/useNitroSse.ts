@@ -298,6 +298,9 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
   const adoptedHeadersKeyRef = useRef(headersKey);
   // True while the last attempt to create the client threw
   const creationFailedRef = useRef(false);
+  // True while onError / onStateChange hear about that failure: setHeaders() then only asks for a retry
+  const isReportingFailureRef = useRef(false);
+  const retryRequestedRef = useRef(false);
 
   // Synchronize options, guard, and callback references after render commit without render-phase mutation
   useEffect(() => {
@@ -341,7 +344,7 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
   const hasBatch = Boolean(onBatch);
   const configKey = safeSerializeConfig(restConfig);
 
-  // One stable function, so registering it twice on a client is a no-op
+  // One stable function: registered twice on a client, it is still called once per event
   const forwardHeartbeat = useCallback((e: SseHeartbeatEvent) => {
     callbacksRef.current.onHeartbeat?.(e);
   }, []);
@@ -398,8 +401,8 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
     [getDroppedEventWarner]
   );
 
-  const initializeClient = useCallback(
-    (url: string): SseClient | null => {
+  const tryCreateClient = useCallback(
+    (url: string): void => {
       let clientInstance: SseClient | null = null;
       const unhandledErrorReporter = new UnhandledSseErrorReporter();
       try {
@@ -465,7 +468,6 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
             startedClient.start();
           }
         });
-        return clientInstance;
       } catch (e) {
         const errorMsg = e instanceof Error ? e.message : String(e);
         logError('[useNitroSse] Failed to initialize NitroSse client:', e);
@@ -474,30 +476,48 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
         creationFailedRef.current = true;
         setClient(null);
         setConnection({ state: 'failed', reason: 'invalid_config' });
+        isReportingFailureRef.current = true;
         try {
-          callbacksRef.current.onError?.({
-            type: 'error',
-            message: errorMsg,
-            reason: 'invalid_config',
-          });
-        } catch (err) {
-          logError(
-            '[useNitroSse] Unhandled error in onError during initialization failure:',
-            err
-          );
+          try {
+            callbacksRef.current.onError?.({
+              type: 'error',
+              message: errorMsg,
+              reason: 'invalid_config',
+            });
+          } catch (err) {
+            logError(
+              '[useNitroSse] Unhandled error in onError during initialization failure:',
+              err
+            );
+          }
+          try {
+            callbacksRef.current.onStateChange?.('failed', 'invalid_config');
+          } catch (err) {
+            logError(
+              '[useNitroSse] Unhandled error in onStateChange during initialization failure:',
+              err
+            );
+          }
+        } finally {
+          // Also if console.error throws (some test setups do): a stuck flag would block every later retry
+          isReportingFailureRef.current = false;
         }
-        try {
-          callbacksRef.current.onStateChange?.('failed', 'invalid_config');
-        } catch (err) {
-          logError(
-            '[useNitroSse] Unhandled error in onStateChange during initialization failure:',
-            err
-          );
-        }
-        return null;
       }
     },
     [createClient, autoStart, forwardHeartbeat, routeMessage]
+  );
+
+  // Retries once if a callback of the failure set new headers. Only once: a callback that sets headers on every
+  // failure would otherwise loop forever when the headers are not the cause (for example a missing native module).
+  const initializeClient = useCallback(
+    (url: string): void => {
+      retryRequestedRef.current = false;
+      tryCreateClient(url);
+      if (retryRequestedRef.current && creationFailedRef.current) {
+        tryCreateClient(url);
+      }
+    },
+    [tryCreateClient]
   );
 
   // Instantiates the SseClient, attaches typed event listeners, applies configuration, and disposes on unmount
@@ -568,7 +588,9 @@ function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
         }
       }
       headersRef.current = newHeaders;
-      if (creationFailedRef.current && validUrlRef.current !== null) {
+      if (isReportingFailureRef.current) {
+        retryRequestedRef.current = true;
+      } else if (creationFailedRef.current && validUrlRef.current !== null) {
         initializeClient(validUrlRef.current);
       }
     },

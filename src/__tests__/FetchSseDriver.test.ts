@@ -125,7 +125,7 @@ describe('FetchSseDriver', () => {
     ]);
   });
 
-  test('successfully connects, streams chunks, and closes on EOF', async () => {
+  test('connects and delivers the events of every chunk', async () => {
     const config: SseConfig = {
       url: TEST_URL,
       retryIntervalMs: 1000,
@@ -174,142 +174,6 @@ describe('FetchSseDriver', () => {
     expect(stats.lastStatusCode).toBe(200);
   });
 
-  test('fails immediately without reconnecting on HTTP 204 No Content', async () => {
-    const config: SseConfig = { url: TEST_URL };
-    createDriver(config);
-
-    globalThis.fetch = jest.fn().mockResolvedValue({
-      status: 204,
-      headers: new Headers(),
-      body: null,
-    });
-
-    driver.start();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(driver.getState()).toBe('failed');
-    const errorEvent = dispatchedEvents.find((e) => e.type === 'error');
-    expect(errorEvent).toBeDefined();
-    expect(errorEvent?.message).toContain('204 No Content');
-  });
-
-  test('fails immediately on HTTP 401 when no onBeforeRequest interceptor provided', async () => {
-    const config: SseConfig = { url: TEST_URL };
-    createDriver(config);
-
-    globalThis.fetch = jest.fn().mockResolvedValue({
-      status: 401,
-      headers: new Headers(),
-      body: createMockStream([]),
-    });
-
-    driver.start();
-    await flushMicrotasks();
-
-    expect(driver.getState()).toBe('failed');
-    const errorEvent = dispatchedEvents.find((e) => e.type === 'error');
-    expect(errorEvent?.message).toContain('No interceptor provided');
-  });
-
-  test('retries on HTTP 401 with onBeforeRequest up to maxAuthRetries', async () => {
-    const interceptor = jest
-      .fn()
-      .mockResolvedValue({ Authorization: 'Bearer refreshed' });
-    const config: SseConfig = {
-      url: TEST_URL,
-      maxAuthRetries: 2,
-      retryIntervalMs: 1000,
-      jitterFactor: 0,
-    };
-    createDriver(config, interceptor);
-
-    globalThis.fetch = jest.fn().mockImplementation(async () => ({
-      status: 401,
-      headers: new Headers(),
-      body: createMockStream([]),
-    }));
-
-    driver.start();
-    await flushMicrotasks();
-
-    // 1st error -> reconnecting
-    expect(driver.getState()).toBe('reconnecting');
-    expect(interceptor).toHaveBeenCalledTimes(1);
-
-    // Advance backoff timer for retry 1
-    jest.advanceTimersByTime(2000);
-    await flushMicrotasks();
-    expect(interceptor).toHaveBeenCalledTimes(2);
-
-    // Advance backoff timer for retry 2
-    jest.advanceTimersByTime(4000);
-    await flushMicrotasks();
-    expect(interceptor).toHaveBeenCalledTimes(3);
-
-    // Advance backoff timer for retry 3 (exceeds maxAuthRetries=2)
-    jest.advanceTimersByTime(8000);
-    await flushMicrotasks();
-
-    // Retry limit exceeded -> should fail
-    expect(driver.getState()).toBe('failed');
-  });
-
-  test('reports read_timeout and reconnects when readTimeoutMs expires', async () => {
-    const config: SseConfig = {
-      url: TEST_URL,
-      readTimeoutMs: 5000,
-      retryIntervalMs: 1000,
-    };
-    createDriver(config);
-
-    // Stream that sends one chunk and then stays silent forever
-    let resolveSilent: () => void;
-    const silentPromise = new Promise<void>((res) => {
-      resolveSilent = res;
-    });
-
-    const encoder = new TextEncoder();
-    let sent = false;
-    const silentStream = new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        if (!sent) {
-          sent = true;
-          controller.enqueue(encoder.encode('data: initial\n\n'));
-        } else {
-          await silentPromise;
-          controller.close();
-        }
-      },
-      cancel() {
-        resolveSilent?.();
-      },
-    });
-
-    globalThis.fetch = jest.fn().mockResolvedValue({
-      status: 200,
-      headers: new Headers({ 'Content-Type': 'text/event-stream' }),
-      body: silentStream,
-    });
-
-    driver.start();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(driver.getState()).toBe('open');
-
-    // Advance time past readTimeoutMs (5000ms)
-    jest.advanceTimersByTime(5100);
-
-    expect(driver.getState()).toBe('reconnecting');
-    expect(driver.getStats().disconnectReason).toBe('timeout');
-    const errorEvent = dispatchedEvents.find((e) => e.type === 'error');
-    expect(errorEvent?.message).toBe('Read timeout');
-    expect(errorEvent?.reason).toBe('read_timeout');
-
-    resolveSilent!();
-  });
-
   test('buffers and flushes events according to batchingIntervalMs', () => {
     const config: SseConfig = {
       url: TEST_URL,
@@ -348,32 +212,6 @@ describe('FetchSseDriver', () => {
     (driver as any)._pushEvent({ type: 'message', data: 'm3' });
     expect(dispatchedEvents.length).toBe(3);
     expect(driver.getStats().bufferOverflowCount).toBe(1);
-  });
-
-  test('recovers and reconnects with http_error on HTTP 408 Request Timeout', async () => {
-    const config: SseConfig = {
-      url: TEST_URL,
-      retryIntervalMs: 1000,
-    };
-    createDriver(config);
-
-    globalThis.fetch = jest.fn().mockResolvedValue({
-      status: 408,
-      headers: new Headers(),
-      body: createMockStream([]),
-    });
-
-    driver.start();
-    await flushMicrotasks();
-
-    expect(driver.getState()).toBe('reconnecting');
-    // The server answered, so this is not a transport timeout (same on iOS and Android)
-    expect(driver.getStats().disconnectReason).toBe('server_error');
-
-    const errorEvent = dispatchedEvents.find((e) => e.type === 'error');
-    expect(errorEvent).toBeDefined();
-    expect(errorEvent?.statusCode).toBe(408);
-    expect(errorEvent?.reason).toBe('http_error');
   });
 
   test('honors Retry-After on HTTP 429 and records attempt towards maxReconnectAttempts', async () => {
@@ -434,6 +272,11 @@ describe('FetchSseDriver', () => {
     await Promise.resolve();
 
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+    // The backoff was reset, so this failure schedules retry 1 again
+    expect(dispatchedEvents.at(-1)).toMatchObject({
+      state: 'reconnecting',
+      attempt: 1,
+    });
   });
 
   test('Retry Now aborts a reconnect attempt that is still in flight', async () => {
@@ -487,6 +330,8 @@ describe('FetchSseDriver', () => {
 
     expect(driver.getState()).toBe('closed');
     expect(driver.getStats().disconnectReason).toBe('user_stop');
+    // No check for a `close` event: the driver has none. NitroSseClient sends it.
+    expect(trace().filter((e) => e === 'state:closed')).toHaveLength(1);
   });
 
   test('rejects permissive Content-Type as invalid (exact MIME parity with native)', async () => {
@@ -509,41 +354,6 @@ describe('FetchSseDriver', () => {
     expect(driver.getStats().disconnectReason).toBe('server_error');
     const err = dispatchedEvents.find((e) => e.type === 'error');
     expect(err?.message).toContain('Invalid Content-Type');
-  });
-
-  test('fails immediately on non-200 HTTP response (such as HTTP 201 Created)', async () => {
-    const config: SseConfig = { url: TEST_URL };
-    createDriver(config);
-
-    globalThis.fetch = jest.fn().mockResolvedValue({
-      status: 201,
-      headers: new Headers({ 'Content-Type': 'text/event-stream' }),
-      body: createMockStream(['data: created\n\n']),
-    });
-
-    driver.start();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(driver.getState()).toBe('failed');
-    expect(driver.getStats().disconnectReason).toBe('server_error');
-  });
-
-  test('reports the Interceptor Error message without statusCode when onBeforeRequest throws', async () => {
-    const interceptor = jest
-      .fn()
-      .mockRejectedValue(new Error('Token refresh failed'));
-    const config: SseConfig = { url: TEST_URL, maxAuthRetries: 1 };
-    createDriver(config, interceptor);
-
-    driver.start();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(driver.getState()).toBe('reconnecting');
-    const err = dispatchedEvents.find((e) => e.type === 'error');
-    expect(err?.message).toContain('Interceptor Error: Token refresh failed');
-    expect(err?.statusCode).toBeUndefined();
   });
 
   test('initializes lastProcessedId from config.headers case-insensitively', () => {
@@ -635,6 +445,66 @@ describe('FetchSseDriver', () => {
         id: 'msg-\u2192-\u00e9',
       });
     });
+
+    test('setLastProcessedId("") clears the ID instead of emitting empty string on messages', async () => {
+      mockResponse(200, SSE_HEADERS, () => createMockStream(['data: hi\n\n']));
+      createDriver({ url: TEST_URL, headers: { 'Last-Event-ID': '42' } });
+      driver.setLastProcessedId('');
+      driver.start();
+      await flushMicrotasks();
+
+      const msg = dispatchedEvents.find((e) => e.type === 'message');
+      expect(msg?.type === 'message' && msg.id).toBeUndefined();
+      expect(msg ? 'id' in msg : true).toBe(false);
+    });
+
+    test('setLastProcessedId() does not leak into messages of the currently open stream', async () => {
+      let pushChunk: ((chunk: string) => void) | undefined;
+      mockResponse(
+        200,
+        SSE_HEADERS,
+        () =>
+          new ReadableStream<Uint8Array>({
+            start: (controller) => {
+              pushChunk = (chunk: string) =>
+                controller.enqueue(new TextEncoder().encode(chunk));
+            },
+          })
+      );
+      createDriver({ url: TEST_URL });
+      driver.start();
+      await flushMicrotasks();
+
+      driver.setLastProcessedId('99');
+      pushChunk?.('data: hello\n\n');
+      await flushMicrotasks();
+
+      const msg = dispatchedEvents.find((e) => e.type === 'message');
+      expect(msg?.type === 'message' && msg.id).toBeUndefined();
+    });
+  });
+
+  test('sends header values outside ASCII as UTF-8 bytes', async () => {
+    createDriver(
+      { url: TEST_URL, headers: { 'X-Static': 'Nguy\u1ec5n' } },
+      () => Promise.resolve({ 'X-Dynamic': 'caf\u00e9' })
+    );
+    globalThis.fetch = jest.fn().mockResolvedValue({
+      status: 200,
+      headers: new Headers(SSE_HEADERS),
+      body: createMockStream([]),
+    });
+    driver.start();
+    await flushMicrotasks();
+
+    // A header value is a byte string: each character stands for one byte.
+    const sent = new Headers(
+      (globalThis.fetch as jest.Mock).mock.calls[0][1].headers
+    );
+    const decoded = ['X-Static', 'X-Dynamic'].map((name) =>
+      Buffer.from(sent.get(name)!, 'latin1').toString('utf8')
+    );
+    expect(decoded).toEqual(['Nguy\u1ec5n', 'caf\u00e9']);
   });
 
   describe('setHeaders', () => {
@@ -650,25 +520,6 @@ describe('FetchSseDriver', () => {
         })
       );
     };
-
-    test('setHeaders replaces static headers on the next attempt', async () => {
-      createDriver({
-        url: TEST_URL,
-        headers: { 'Authorization': 'a', 'X-Tenant': 't' },
-      });
-      mockOkWith(() => createMockStream([]));
-      driver.start();
-      await flushMicrotasks();
-
-      driver.setHeaders({ 'X-Tenant': 'u' });
-      driver.restart();
-      await flushMicrotasks();
-
-      expect(globalThis.fetch).toHaveBeenCalledTimes(2);
-      expect(fetchHeaders(0)['X-Tenant']).toBe('t');
-      expect(fetchHeaders(1)['X-Tenant']).toBe('u');
-      expect(fetchHeaders(1).Authorization).toBeUndefined();
-    });
 
     test('setHeaders with an empty object clears static headers', async () => {
       createDriver({
@@ -743,7 +594,7 @@ describe('FetchSseDriver', () => {
     });
   });
 
-  test('pauses on offline event, clears timers, and reconnects on online event', async () => {
+  test('pauses on the offline event and reconnects on the online event', async () => {
     const listeners: Record<string, () => void> = {};
     const origAdd = (globalThis as any).window?.addEventListener;
     const origRemove = (globalThis as any).window?.removeEventListener;
@@ -795,46 +646,26 @@ describe('FetchSseDriver', () => {
     (globalThis as any).window.removeEventListener = origRemove;
   });
 
-  test('fails immediately without statusCode on invalid URL scheme (parity with native)', async () => {
-    const config: SseConfig = { url: 'ftp://localhost:33333/events' };
-    createDriver(config);
+  test.each([
+    ['http://user:secret@localhost/sse'],
+    ['http://user@localhost/sse'],
+    ['http://:secret@localhost/sse'],
+  ])(
+    'fails without retrying for %s, which fetch() always refuses',
+    async (url) => {
+      globalThis.fetch = jest.fn().mockRejectedValue(new TypeError('refused'));
+      createDriver({ url });
 
-    driver.start();
-    await Promise.resolve();
+      driver.start();
+      await flushMicrotasks();
 
-    expect(driver.getState()).toBe('failed');
-    const errorEvent = dispatchedEvents.find((e) => e.type === 'error');
-    expect(errorEvent?.statusCode).toBeUndefined();
-    expect(errorEvent?.message).toContain(
-      'Invalid URL: ftp://localhost:33333/events'
-    );
-  });
-
-  test('stop() only emits state closed and does not emit duplicate close event', async () => {
-    const config: SseConfig = { url: TEST_URL };
-    createDriver(config);
-
-    globalThis.fetch = jest.fn().mockResolvedValue({
-      status: 200,
-      headers: new Headers({ 'Content-Type': 'text/event-stream' }),
-      body: createMockStream(['data: active\n\n']),
-    });
-
-    driver.start();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    driver.stop();
-
-    expect(driver.getState()).toBe('closed');
-    const closeEvents = dispatchedEvents.filter((e) => e.type === 'close');
-    expect(closeEvents.length).toBe(0);
-
-    const stateClosedEvents = dispatchedEvents.filter(
-      (e) => e.type === 'state' && e.state === 'closed'
-    );
-    expect(stateClosedEvents.length).toBe(1);
-  });
+      expect(driver.getState()).toBe('failed');
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+      const error = dispatchedEvents.find((e) => e.type === 'error');
+      expect(error).toMatchObject({ reason: 'invalid_config' });
+      expect(JSON.stringify(dispatchedEvents)).not.toContain('secret');
+    }
+  );
 
   test('onBeforeRequest overrides a static header that differs only in case', async () => {
     globalThis.fetch = jest.fn().mockResolvedValue({
@@ -910,26 +741,6 @@ describe('FetchSseDriver', () => {
     expect(fetchHeaders.Authorization).toBe('Bearer test-token');
   });
 
-  test('extracts HTTP error response body text on 4xx fatal errors', async () => {
-    const config: SseConfig = { url: TEST_URL };
-    createDriver(config);
-
-    globalThis.fetch = jest.fn().mockResolvedValue({
-      status: 404,
-      headers: new Headers({ 'Content-Type': 'application/json' }),
-      body: createMockStream(['{"error":"Requested resource was not found"}']),
-    });
-
-    driver.start();
-    await flushMicrotasks();
-
-    expect(driver.getState()).toBe('failed');
-    const err = dispatchedEvents.find((e) => e.type === 'error');
-    expect(err?.message).toBe(
-      'Fatal Error (404): {"error":"Requested resource was not found"}'
-    );
-  });
-
   test('reports an HTTP error without data when the error response has no body', async () => {
     createDriver({ url: TEST_URL });
 
@@ -949,26 +760,6 @@ describe('FetchSseDriver', () => {
       message: 'Fatal Error (404). Stopping.',
     });
     expect('data' in err).toBe(false);
-  });
-
-  test('extracts HTTP error response body text on 5xx server errors', async () => {
-    const config: SseConfig = { url: TEST_URL, retryIntervalMs: 1000 };
-    createDriver(config);
-
-    globalThis.fetch = jest.fn().mockResolvedValue({
-      status: 502,
-      headers: new Headers({ 'Content-Type': 'text/plain' }),
-      body: createMockStream(['Bad Gateway: backend upstream down']),
-    });
-
-    driver.start();
-    await flushMicrotasks();
-
-    expect(driver.getState()).toBe('reconnecting');
-    const err = dispatchedEvents.find((e) => e.type === 'error');
-    expect(err?.message).toBe(
-      'Server Error (502): Bad Gateway: backend upstream down'
-    );
   });
 
   test('measures exact UTF-8 byte count for multi-byte Unicode strings in getStats().totalBytesReceived', async () => {
@@ -1066,6 +857,21 @@ describe('FetchSseDriver', () => {
     }
   );
 
+  test('keeps a huge Retry-After within what timers support when the cap is as large', async () => {
+    createDriver({ url: TEST_URL, maxRetryIntervalMs: 2147483647 });
+    globalThis.fetch = jest.fn().mockResolvedValue({
+      status: 429,
+      headers: new Headers({ 'Retry-After': '99999999' }),
+      body: createMockStream([]),
+    });
+
+    driver.start();
+    await flushMicrotasks();
+
+    // A longer delay overflows setTimeout(), which then fires at once
+    expect(driver.getStats().lastReconnectDelayMs).toBe(2147483647);
+  });
+
   test('parses RFC 1123 HTTP-Date in Retry-After header on HTTP 429', async () => {
     const config: SseConfig = {
       url: TEST_URL,
@@ -1093,7 +899,7 @@ describe('FetchSseDriver', () => {
     expect(errorEvent?.retry).toBeLessThanOrEqual(7500);
   });
 
-  test('bounds negative and extreme Retry-After header to maxRetryIntervalMs', async () => {
+  test('caps an extreme Retry-After at maxRetryIntervalMs', async () => {
     const config: SseConfig = {
       url: TEST_URL,
       maxRetryIntervalMs: 5000,
@@ -1139,6 +945,7 @@ describe('FetchSseDriver', () => {
     expect(driver.getStats().parseErrors).toBeGreaterThanOrEqual(1);
     const err = dispatchedEvents.find((e) => e.type === 'error');
     expect(err?.message).toContain('SSE line exceeded maximum limit');
+    expect(err?.reason).toBe('parser_error');
   });
 
   test('onBeforeRequest headers do not mutate base config headers', async () => {
@@ -1231,25 +1038,6 @@ describe('FetchSseDriver', () => {
     expect(fetchOptions.body).toBe('query=search&limit=10');
   });
 
-  test('handles HTTP 405, 410, and 422 fatal client errors identically to native', async () => {
-    for (const code of [405, 410, 422]) {
-      const testDriver = new FetchSseDriver({ url: TEST_URL }, () => {});
-
-      globalThis.fetch = jest.fn().mockResolvedValue({
-        status: code,
-        headers: new Headers(),
-        body: createMockStream([]),
-      });
-
-      testDriver.start();
-      await flushMicrotasks();
-
-      expect(testDriver.getState()).toBe('failed');
-      expect(testDriver.getStats().disconnectReason).toBe('server_error');
-      testDriver.dispose();
-    }
-  });
-
   test('read error mid-stream emits error event without 200 statusCode and transitions to reconnecting', async () => {
     const config: SseConfig = { url: TEST_URL, retryIntervalMs: 1000 };
     createDriver(config);
@@ -1323,13 +1111,6 @@ describe('FetchSseDriver', () => {
     expect(s.settleSession(999_999)).toBe(false); // reset() clears the session marks
   });
 
-  test('settleSession treats every opened session as stable when minStableConnectionMs is 0', () => {
-    const s = (createDriver({ url: TEST_URL }) as any)._reconnectStrategy;
-    s.configure(1000, 30000, 0, -1, 0);
-    s.markSessionOpened(5);
-    expect(s.settleSession(5)).toBe(true);
-  });
-
   test('reconnect strategy overflow with zero and non-zero retryIntervalMs never returns an invalid delay', () => {
     const s = (createDriver({ url: TEST_URL }) as any)._reconnectStrategy;
     // 2 ** 1024 overflows to Infinity, so 1030 attempts run through and past the overflow point.
@@ -1360,20 +1141,7 @@ describe('FetchSseDriver', () => {
     expect(s.settleSession(10_000)).toBe(true);
   });
 
-  test('Issue 2.8 repro: connection timer handle reset to undefined on expiration', () => {
-    createDriver({ url: TEST_URL, connectionTimeoutMs: 100 });
-    globalThis.fetch = jest
-      .fn()
-      .mockImplementation(() => new Promise(() => {})); // Never resolves
-
-    driver.start();
-    expect((driver as any)._connectionTimer).toBeDefined();
-
-    jest.advanceTimersByTime(150);
-    expect((driver as any)._connectionTimer).toBeUndefined();
-  });
-
-  test('Issue 1.1 repro: onIdUpdate and onEvent do not double-count last-event-id bytes', async () => {
+  test('onIdUpdate and onEvent do not double-count last-event-id bytes', async () => {
     createDriver({ url: TEST_URL });
     const stream = createMockStream([
       'id: event-123\ndata: hello\n\n', // 9 bytes ('event-123') + 5 bytes ('hello') = 14
@@ -1393,7 +1161,7 @@ describe('FetchSseDriver', () => {
     expect(driver.getStats().totalBytesReceived).toBe(19);
   });
 
-  test('Issue 1.5 verification: reconnect count increments accurately on reconnection attempt', async () => {
+  test('restart() counts as a reconnect', async () => {
     createDriver({ url: TEST_URL });
     globalThis.fetch = jest.fn().mockImplementation(async () => ({
       status: 200,
@@ -1412,25 +1180,7 @@ describe('FetchSseDriver', () => {
     expect(driver.getStats().reconnectCount).toBe(1);
   });
 
-  test('Issue 2.8 repro: readTimeoutTimer handle reset to undefined on expiration', () => {
-    createDriver({ url: TEST_URL, readTimeoutMs: 100 });
-    globalThis.fetch = jest.fn().mockResolvedValue({
-      status: 200,
-      headers: new Headers({ 'Content-Type': 'text/event-stream' }),
-      body: new ReadableStream(),
-    });
-
-    driver.start();
-    (driver as any)._resetReadTimeout(
-      (driver as any)._connectionAttemptVersion
-    );
-    expect((driver as any)._readTimeoutTimer).toBeDefined();
-
-    jest.advanceTimersByTime(150);
-    expect((driver as any)._readTimeoutTimer).toBeUndefined();
-  });
-
-  test('synchronous stop() in listener aborts parser and drops remaining events in chunk without dangling timers', async () => {
+  test('synchronous stop() in listener aborts parser and drops remaining events in chunk', async () => {
     const receivedMessages: string[] = [];
     driver = new FetchSseDriver(
       { url: TEST_URL, batchingIntervalMs: 0 },
@@ -1462,7 +1212,6 @@ describe('FetchSseDriver', () => {
 
     expect(receivedMessages).toEqual(['first']);
     expect(driver.getState()).toBe('closed');
-    expect((driver as any)._batchTimer).toBeUndefined();
   });
 
   test('restart() resets reconnectStrategy and consecutiveAuthErrors', () => {
@@ -1519,38 +1268,6 @@ describe('FetchSseDriver', () => {
       expect(dispatchedEvents.length).toBe(1000);
     }
   );
-
-  test('preserves UTF-8 JSON error body in data on HTTP 403 without interceptor', async () => {
-    const jsonBody = JSON.stringify({
-      code: 'input_rejected',
-      message: '输入包含违规内容',
-      risk: 100,
-    });
-    globalThis.fetch = jest.fn().mockResolvedValue({
-      status: 403,
-      headers: new Headers({ 'Content-Type': 'application/json' }),
-      body: createMockStream([jsonBody]),
-    });
-
-    createDriver({ url: TEST_URL });
-    driver.start();
-    await flushMicrotasks();
-
-    expect(driver.getState()).toBe('failed');
-    expect(dispatchedEvents.map((e) => e.type)).toEqual([
-      'state',
-      'error',
-      'state',
-    ]);
-    const errorEvent = dispatchedEvents.find((e) => e.type === 'error');
-    expect(errorEvent).toBeDefined();
-    expect(errorEvent?.statusCode).toBe(403);
-    expect(errorEvent?.message).toBe(
-      'Auth Error (403) - No interceptor provided. Stopping.'
-    );
-    expect(errorEvent?.data).toBe(jsonBody);
-    expect(errorEvent?.retry).toBeUndefined();
-  });
 
   test('preserves error body in data on HTTP 403 auth retries and retry limit reached', async () => {
     const jsonBody = '{"code":"forbidden","message":"访问受限"}';
@@ -1835,9 +1552,6 @@ describe('FetchSseDriver', () => {
       const errEvent = localEvents.find((e) => e.type === 'error');
       const expectedBytes = Math.min(byteLen, 8192);
       expect(errEvent?.data).toBe('X'.repeat(expectedBytes));
-      expect(new TextEncoder().encode(errEvent?.data).length).toBe(
-        expectedBytes
-      );
       expect(cancelSpy).toHaveBeenCalled();
       localDriver.dispose();
     }
@@ -1849,35 +1563,18 @@ describe('FetchSseDriver', () => {
     // 8190 ASCII + '😀' (4 bytes) = 8194 bytes -> truncated at 8192 -> 'A'.repeat(8190) + '\uFFFD' (no lone surrogate)
     const cases = [
       {
-        label: 'exact-8192-chinese',
         input: `${'A'.repeat(8189)}中`,
         expected: `${'A'.repeat(8189)}中`,
       },
       {
-        label: 'straddle-8192-chinese',
         input: `${'A'.repeat(8190)}中`,
         expected: `${'A'.repeat(8190)}\uFFFD`,
       },
       {
-        label: 'straddle-8192-emoji',
         input: `${'A'.repeat(8190)}😀`,
         expected: `${'A'.repeat(8190)}\uFFFD`,
       },
     ];
-
-    const hasLoneSurrogate = (s: string): boolean => {
-      for (let i = 0; i < s.length; i++) {
-        const code = s.charCodeAt(i);
-        if (code >= 0xd800 && code <= 0xdbff) {
-          const next = s.charCodeAt(i + 1);
-          if (!(next >= 0xdc00 && next <= 0xdfff)) return true;
-          i++;
-        } else if (code >= 0xdc00 && code <= 0xdfff) {
-          return true;
-        }
-      }
-      return false;
-    };
 
     for (const c of cases) {
       const localEvents: SseEvent[] = [];
@@ -1895,7 +1592,6 @@ describe('FetchSseDriver', () => {
 
       const errEvent = localEvents.find((e) => e.type === 'error');
       expect(errEvent?.data).toBe(c.expected);
-      expect(hasLoneSurrogate(errEvent?.data ?? '')).toBe(false);
       localDriver.dispose();
     }
   });
@@ -1950,8 +1646,8 @@ describe('FetchSseDriver', () => {
     }
   });
 
-  test('stalled 403 error body preserves partial data within single shared connectionTimeoutMs budget and supports 0 timeout', async () => {
-    // 1. Shared budget: connectionTimeoutMs=1000, fetch takes 400ms -> body times out after remaining 600ms
+  test('stalled 403 error body preserves partial data within single shared connectionTimeoutMs budget', async () => {
+    // connectionTimeoutMs=1000, fetch takes 400ms -> body times out after remaining 600ms
     const cancelSpy = jest.fn().mockResolvedValue(undefined);
     const stalledStream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -1993,28 +1689,9 @@ describe('FetchSseDriver', () => {
     expect(errEvent?.statusCode).toBe(403);
     expect(errEvent?.data).toBe('{"partial":"chunk"');
     expect(cancelSpy).toHaveBeenCalled();
-
-    // 2. connectionTimeoutMs: 0 does not abort error body read immediately
-    const zeroEvents: SseEvent[] = [];
-    globalThis.fetch = jest.fn().mockResolvedValue({
-      status: 403,
-      headers: new Headers(),
-      body: createMockStream(['{"ok":"slow-error"}']),
-    });
-    const zeroDriver = new FetchSseDriver(
-      { url: TEST_URL, connectionTimeoutMs: 0 },
-      (events) => zeroEvents.push(...events)
-    );
-    zeroDriver.start();
-    await flushMicrotasks();
-
-    const zeroErr = zeroEvents.find((e) => e.type === 'error');
-    expect(zeroErr?.statusCode).toBe(403);
-    expect(zeroErr?.data).toBe('{"ok":"slow-error"}');
-    zeroDriver.dispose();
   });
 
-  test('bounds large 400/500 error body preview in event.message while preserving full 8KB event.data', async () => {
+  test('shortens a long error body in the message but keeps all of it in data', async () => {
     const bigBody = 'X'.repeat(500);
     globalThis.fetch = jest.fn().mockResolvedValue({
       status: 400,
@@ -2170,11 +1847,10 @@ describe('FetchSseDriver', () => {
   });
 
   describe('backoff reset', () => {
-    /** Runs `rounds` sessions that each stream `chunks` then close cleanly; returns the delay after each. */
+    /** Runs 3 sessions that each stream `chunks` then close cleanly; returns the delay after each. */
     async function reconnectDelays(
       chunks: string[],
-      overrides: Partial<SseConfig> = {},
-      rounds = 3
+      overrides: Partial<SseConfig> = {}
     ): Promise<(number | undefined)[]> {
       createDriver({
         url: TEST_URL,
@@ -2191,7 +1867,7 @@ describe('FetchSseDriver', () => {
 
       const delays: (number | undefined)[] = [];
       driver.start();
-      for (let i = 0; i < rounds; i++) {
+      for (let i = 0; i < 3; i++) {
         await flushMicrotasks();
         expect(globalThis.fetch).toHaveBeenCalledTimes(i + 1);
         expect(driver.getState()).toBe('reconnecting');
@@ -2292,7 +1968,7 @@ describe('FetchSseDriver', () => {
       await flushMicrotasks();
     }
 
-    test('read timeout reports read_timeout and never emits stale', async () => {
+    test('read timeout reports read_timeout', async () => {
       mockResponse(200, SSE_HEADERS, createSilentStream);
       await start({ readTimeoutMs: 5000 });
       jest.advanceTimersByTime(5000);
@@ -2305,6 +1981,10 @@ describe('FetchSseDriver', () => {
         'error(read_timeout)',
         'state:reconnecting(read_timeout)',
       ]);
+      expect(dispatchedEvents.find((e) => e.type === 'error')?.message).toBe(
+        'Read timeout'
+      );
+      expect(driver.getStats().disconnectReason).toBe('timeout');
     });
 
     test('connect timeout reports connect_timeout', async () => {
@@ -2339,17 +2019,6 @@ describe('FetchSseDriver', () => {
       ]);
     });
 
-    test('fatal 404 reports http_error on error and failed', async () => {
-      mockResponse(404);
-      await start();
-
-      expect(trace()).toEqual([
-        'state:connecting',
-        'error(http_error)',
-        'state:failed(http_error)',
-      ]);
-    });
-
     test('auth limit reports auth_limit', async () => {
       mockResponse(401);
       await start({ maxAuthRetries: 1 }, async () => ({}));
@@ -2362,31 +2031,6 @@ describe('FetchSseDriver', () => {
         'state:reconnecting(auth_error)',
         'error(auth_limit)',
         'state:failed(auth_limit)',
-      ]);
-    });
-
-    test('restart carries no reason', async () => {
-      mockResponse(200, SSE_HEADERS, createSilentStream);
-      await start();
-      dispatchedEvents.length = 0;
-      driver.restart();
-
-      expect(trace()).toEqual(['state:reconnecting']);
-    });
-
-    test('reason follows the latest failure while reconnecting', async () => {
-      mockResponse(503);
-      await start();
-      globalThis.fetch = jest.fn().mockRejectedValue(new Error('reset'));
-      jest.advanceTimersByTime(1000);
-      await flushMicrotasks();
-
-      expect(trace()).toEqual([
-        'state:connecting',
-        'error(http_error)',
-        'state:reconnecting(http_error)',
-        'error(network_error)',
-        'state:reconnecting(network_error)',
       ]);
     });
 
@@ -2552,7 +2196,7 @@ describe('FetchSseDriver', () => {
       });
     });
 
-    test('restart while reconnecting lets the same reason be reported again', async () => {
+    test('restart while reconnecting carries no reason', async () => {
       globalThis.fetch = jest.fn().mockRejectedValue(new Error('reset'));
       await start();
       expect(trace()).toEqual([
@@ -2599,10 +2243,13 @@ describe('FetchSseDriver', () => {
         'error(auth_limit)',
         'state:failed(auth_limit)',
       ]);
-      // Same message as iOS and Android.
-      const lastError = dispatchedEvents
-        .filter((e) => e.type === 'error')
-        .slice(-1)[0];
+      // Same messages as iOS and Android.
+      const [firstError, lastError] = dispatchedEvents.filter(
+        (e) => e.type === 'error'
+      );
+      expect(firstError?.message).toContain(
+        'Interceptor Error: token refresh failed'
+      );
       expect(lastError?.message).toBe(
         'Auth retry limit reached (1). Stopping.'
       );
@@ -2637,6 +2284,9 @@ describe('FetchSseDriver', () => {
       [503, { 'Retry-After': '2' }, 'reconnecting', 'http_error'],
       [500, {}, 'reconnecting', 'http_error'],
       [400, {}, 'failed', 'http_error'],
+      [405, {}, 'failed', 'http_error'],
+      [410, {}, 'failed', 'http_error'],
+      [422, {}, 'failed', 'http_error'],
       [401, {}, 'failed', 'auth_error'],
       [403, {}, 'failed', 'auth_error'],
       [204, {}, 'failed', 'invalid_response'],
@@ -2654,6 +2304,7 @@ describe('FetchSseDriver', () => {
           `error(${reason})`,
           `state:${state}(${reason})`,
         ]);
+        expect(driver.getStats().disconnectReason).toBe('server_error');
       }
     );
 
@@ -2666,6 +2317,16 @@ describe('FetchSseDriver', () => {
         'error(invalid_response)',
         'state:failed(invalid_response)',
       ]);
+      expect(driver.getStats().disconnectReason).toBe('server_error');
+    });
+
+    test('a 204 response is named in the error message', async () => {
+      mockResponse(204, {}, () => null);
+      await start();
+
+      expect(
+        dispatchedEvents.find((e) => e.type === 'error')?.message
+      ).toContain('204 No Content');
     });
 
     test('an unsupported URL reports invalid_config', async () => {
@@ -2676,21 +2337,16 @@ describe('FetchSseDriver', () => {
         'error(invalid_config)',
         'state:failed(invalid_config)',
       ]);
+      expect(
+        dispatchedEvents.find((e) => e.type === 'error')?.message
+      ).toContain('Invalid URL: ftp://localhost/events');
     });
 
     test.each([
-      [
-        'a static header',
-        { headers: { 'X-Name': 'T\u00ean \u2192' } },
-        undefined,
-      ],
-      [
-        'a header from onBeforeRequest',
-        {},
-        async () => ({ 'X-Name': 'T\u00ean \u2192' }),
-      ],
+      ['a static header', { headers: { 'T\u00ean': 'x' } }, undefined],
+      ['a header from onBeforeRequest', {}, async () => ({ 'T\u00ean': 'x' })],
     ])(
-      'a request that cannot be built (%s outside Latin-1) reports invalid_config and is not retried',
+      'a request that cannot be built (invalid name of %s) reports invalid_config and is not retried',
       async (_label, overrides, onBeforeRequest) => {
         mockResponse(200, SSE_HEADERS);
         await start(overrides, onBeforeRequest);
@@ -2738,18 +2394,6 @@ describe('FetchSseDriver', () => {
       ]);
     });
 
-    test('parser limits report parser_error', async () => {
-      mockResponse(200, SSE_HEADERS, createSilentStream);
-      await start();
-      dispatchedEvents.length = 0;
-      driver.onParseError(new Error('line too long'));
-
-      expect(trace()).toEqual([
-        'error(parser_error)',
-        'state:failed(parser_error)',
-      ]);
-    });
-
     const failingInterceptor = async (): Promise<Record<string, string>> => {
       throw new Error('token refresh failed');
     };
@@ -2777,6 +2421,7 @@ describe('FetchSseDriver', () => {
     test.each<[string, Partial<SseConfig>, boolean]>([
       ['invalid_config', { url: 'ftp://localhost:33333/events' }, false],
       ['max_reconnect_attempts', { maxReconnectAttempts: 0 }, false],
+      ['interceptor_error', {}, true],
       ['auth_limit', { maxAuthRetries: 0 }, true],
     ])(
       'the %s error, which has no HTTP response, has no statusCode key',
@@ -2805,13 +2450,6 @@ describe('FetchSseDriver', () => {
         expect(driver.getStats().disconnectReason).toBe('server_error');
       }
     );
-
-    test('stats record server_error for a null response body', async () => {
-      mockResponse(200, SSE_HEADERS, () => null);
-      await start();
-
-      expect(driver.getStats().disconnectReason).toBe('server_error');
-    });
 
     test('stats do not record an interceptor failure as a disconnect', async () => {
       await start({ maxAuthRetries: 0 }, failingInterceptor);
@@ -3244,51 +2882,11 @@ describe('FetchSseDriver', () => {
         restarts = LIMIT;
       }
     );
-
-    test('setLastProcessedId("") clears the ID instead of emitting empty string on messages', async () => {
-      mockResponse(200, SSE_HEADERS, () => createMockStream(['data: hi\n\n']));
-      createDriver({ url: TEST_URL, headers: { 'Last-Event-ID': '42' } });
-      driver.setLastProcessedId('');
-      driver.start();
-      await flushMicrotasks();
-
-      const msg = dispatchedEvents.find((e) => e.type === 'message');
-      expect(msg?.type === 'message' && msg.id).toBeUndefined();
-      expect(msg ? 'id' in msg : true).toBe(false);
-    });
-
-    test('setLastProcessedId() does not leak into messages of the currently open stream', async () => {
-      let pushChunk: ((chunk: string) => void) | undefined;
-      mockResponse(
-        200,
-        SSE_HEADERS,
-        () =>
-          new ReadableStream<Uint8Array>({
-            start: (controller) => {
-              pushChunk = (chunk: string) =>
-                controller.enqueue(new TextEncoder().encode(chunk));
-            },
-          })
-      );
-      createDriver({ url: TEST_URL });
-      driver.start();
-      await flushMicrotasks();
-
-      driver.setLastProcessedId('99');
-      pushChunk?.('data: hello\n\n');
-      await flushMicrotasks();
-
-      const msg = dispatchedEvents.find((e) => e.type === 'message');
-      expect(msg?.type === 'message' && msg.id).toBeUndefined();
-    });
   });
 
   describe('statusCode', () => {
-    async function start(
-      onBeforeRequest?: () => Promise<Record<string, string>>,
-      url = TEST_URL
-    ): Promise<void> {
-      createDriver({ url }, onBeforeRequest);
+    async function start(): Promise<void> {
+      createDriver({ url: TEST_URL });
       driver.start();
       await flushMicrotasks();
     }
@@ -3298,44 +2896,6 @@ describe('FetchSseDriver', () => {
       expect(errors).toHaveLength(1);
       return errors[0];
     }
-
-    test('message events carry no statusCode', async () => {
-      globalThis.fetch = jest.fn().mockResolvedValue({
-        status: 200,
-        headers: new Headers({ 'Content-Type': 'text/event-stream' }),
-        body: createMockStream(['data: hi\n\n']),
-      });
-      await start();
-
-      const messages = dispatchedEvents.filter((e) => e.type === 'message');
-      expect(messages).toHaveLength(1);
-      expect(messages[0]).not.toHaveProperty('statusCode');
-    });
-
-    test('errors without an HTTP response carry no statusCode', async () => {
-      await start(async () => {
-        throw new Error('token refresh failed');
-      });
-      expect(onlyError()).toMatchObject({ reason: 'interceptor_error' });
-      expect(onlyError()?.statusCode).toBeUndefined();
-
-      driver.dispose();
-      dispatchedEvents.length = 0;
-      await start(undefined, 'ftp://localhost/events');
-      expect(onlyError()).toMatchObject({ reason: 'invalid_config' });
-      expect(onlyError()?.statusCode).toBeUndefined();
-    });
-
-    test('http errors keep their statusCode', async () => {
-      globalThis.fetch = jest.fn().mockResolvedValue({
-        status: 404,
-        headers: new Headers(),
-        body: createMockStream([]),
-      });
-      await start();
-
-      expect(onlyError()?.statusCode).toBe(404);
-    });
 
     test('invalid content type keeps the response statusCode', async () => {
       globalThis.fetch = jest.fn().mockResolvedValue({

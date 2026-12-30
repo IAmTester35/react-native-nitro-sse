@@ -550,6 +550,14 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
         this._failAndStop(`Invalid URL: ${config.url}`, 'invalid_config');
         return;
       }
+      // fetch() refuses such a URL on every attempt. The message leaves the URL out: it holds a password.
+      if (parsedUrl.username || parsedUrl.password) {
+        this._failAndStop(
+          'Invalid URL: browsers do not allow credentials in the URL. Send an Authorization header instead.',
+          'invalid_config'
+        );
+        return;
+      }
     } catch {
       this._failAndStop(`Invalid URL: ${config.url}`, 'invalid_config');
       return;
@@ -562,7 +570,7 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     )) {
       const lower = k.toLowerCase();
       if (lower !== 'last-event-id' && lower !== 'accept-encoding') {
-        filteredHeaders[k] = v;
+        filteredHeaders[k] = toUtf8HeaderValue(v);
       }
     }
 
@@ -572,11 +580,11 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
     );
 
     if (this._lastProcessedId) {
-      // The id comes from the server, which may use any UTF-8 (WHATWG sends it back encoded as UTF-8).
+      // WHATWG sends the id back encoded as UTF-8.
       mergedHeaders['Last-Event-ID'] = toUtf8HeaderValue(this._lastProcessedId);
     }
 
-    // fetch() rejects a request it cannot build (for example a header value outside Latin-1) with the
+    // fetch() rejects a request it cannot build (for example an invalid header name) with the
     // same TypeError as a network failure. It would fail on every attempt, so report it as a
     // configuration error instead of retrying it forever (Android does the same).
     const invalidHeaders = describeInvalidHeaders(mergedHeaders);
@@ -781,7 +789,10 @@ export class FetchSseDriver implements SseDriver, SseEventParserDelegate {
           Math.min(rawRetryAfterMs, maxIntervalMs)
         );
         const jitter = 500 + Math.floor(Math.random() * 1001); // 0.5s - 1.5s matching Native
-        const totalDelayMs = Math.max(1000, boundedRetryMs + jitter);
+        const totalDelayMs = Math.min(
+          Math.max(1000, boundedRetryMs + jitter),
+          MAX_TIMER_MS
+        );
 
         this._queueEvent({
           type: 'error',

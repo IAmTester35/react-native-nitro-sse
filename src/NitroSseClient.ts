@@ -428,7 +428,8 @@ function toDriverConfig(options: SseClientOptions): SseDriverConfig {
  */
 export class NitroSseClient implements SseClient {
   private readonly _driver: SseDriver;
-  private _listeners: Map<string, Set<AnyListener>> = new Map();
+  /** By name, each listener with its registrations: one per `addEventListener` call not unsubscribed yet. */
+  private _listeners: Map<string, Map<AnyListener, Set<object>>> = new Map();
   private _onBatch?: (events: SseEvent[]) => void;
   private _autoParseJSON: boolean;
   private _messageTap?: (event: SseMessageEvent) => void;
@@ -530,12 +531,22 @@ export class NitroSseClient implements SseClient {
       this._unhandledErrorReporter.reset();
     }
     if (!this._listeners.has(cleanType)) {
-      this._listeners.set(cleanType, new Set());
+      this._listeners.set(cleanType, new Map());
     }
-    this._listeners.get(cleanType)!.add(listener as AnyListener);
+    const listeners = this._listeners.get(cleanType)!;
+    const key = listener as AnyListener;
+    if (!listeners.has(key)) {
+      listeners.set(key, new Set());
+    }
+    const registration = {};
+    listeners.get(key)!.add(registration);
     this._syncHeartbeatForwarding();
     return () => {
-      if (!this._isDisposed) this.removeEventListener(cleanType, listener);
+      if (this._isDisposed) return;
+      const registrations = this._listeners.get(cleanType)?.get(key);
+      if (registrations?.delete(registration) && registrations.size === 0) {
+        this.removeEventListener(cleanType, listener);
+      }
     };
   }
 
@@ -577,7 +588,7 @@ export class NitroSseClient implements SseClient {
     // Snapshot count to skip listeners added mid-iteration
     const snapshot = listeners.size;
     let i = 0;
-    for (const listener of listeners) {
+    for (const listener of listeners.keys()) {
       if (this._isDisposed || i++ >= snapshot) break;
       try {
         listener(event);

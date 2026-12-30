@@ -52,6 +52,8 @@ export interface NitroSse
   extends HybridObject<{ ios: 'swift'; android: 'kotlin' }> {
   /**
    * Configure SSE, event callback, and optional dynamic request interceptor.
+   * Call it once per object, before anything else. Native does not check this or clean up a previous setup:
+   * only `NativeDriver` calls it, in its constructor, and the package does not export this object.
    */
   setup(
     config: SseConfig,
