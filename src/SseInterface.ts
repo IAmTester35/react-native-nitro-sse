@@ -38,7 +38,7 @@ export type SseState =
 
 /** Why the stream left `connecting`/`open`. Set on `error` events and on `state` events whose
  *  state is `reconnecting` or `failed`; `undefined` otherwise (including restart() and Retry Now).
- *  A `reconnecting` state event is repeated when its reason changes. */
+ *  `reconnecting` repeats for every scheduled retry. */
 export type SseEventReason =
   | 'connect_timeout'
   | 'read_timeout'

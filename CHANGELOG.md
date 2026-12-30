@@ -2,68 +2,43 @@
 
 ## 4.0.0
 
+See `MIGRATION.md` for how to upgrade.
+
 ### Breaking Changes
 
-- **Client creation**: Pass options directly to `createNitroSse(options)`; `setup()` and `NitroSseStateError` are removed. The old second argument of `setup()` is now the `onBatch` option. To change the URL or options, call `dispose()` and create a new client.
-- **`isConnected` removed**: Removed from `useNitroSse`, `SseClient`, and the native module. Derive connection status from `state` instead.
-- **Headers**: `setHeaders()` replaces `updateHeaders()` and replaces the full static header set instead of merging. In `useNitroSse`, removing a key from `headers` (or passing `undefined`) no longer recreates the client or reconnects.
-- **`autoParseJSON`**: Always parses payloads with `JSON.parse` on the JS thread across iOS, Android, and Web. `parsedData` defaults to `unknown`, supports any JSON root value (objects, arrays, primitives), and behaves identically on all platforms.
-- **Event types**: `SseEvent` is now a discriminated union on `type`, and events only include fields for their own type on every platform (no extra `undefined` keys on native). `message` events no longer include `statusCode`, and `error` events only include `statusCode` when an HTTP response was received (removing `-1` and iOS transport codes). Use `reason` instead of `statusCode === -1`—do not replace it with `statusCode === undefined`, which also matches network errors and timeouts (see README "Event types"). The `close` event is now `{ type: 'close' }`.
-- **Mock streaming removed**: Removed the `mock` option, `injectMockEvent()`, `SseMockConfig`, `SseMockEvent`, and `SseMockMode`. Passing `mock` throws `NitroSseValidationError`. Use a local SSE server instead (see README "Local test server").
-- **Named events**: `event: <name>` messages now go only to `<name>` listeners / `events[name]`, matching WHATWG `EventSource`. `message` listeners and `onMessage` receive only unnamed events and `event: message`. In dev mode, unhandled event names log a warning once per name unless `onBatch` is set.
-- **Lifecycle listeners**: `open`, `error`, `close`, `heartbeat`, and `state` listeners (and their hook callbacks) no longer receive server events with those names. Those server events go to `message` listeners on the client and `events[name]` in the hook.
-- **Heartbeats**: `heartbeat` events are sent to JS only when a `heartbeat` listener or `onHeartbeat` is registered (including for `onBatch`).
-- **`stale` state removed**: Timeouts transition directly to `reconnecting`. Check `event.reason` (`'read_timeout'`, `'connect_timeout'`, etc.) instead.
-- **Reconnect backoff**: Backoff and `maxReconnectAttempts` now reset only after a session receives a message or stays open for `minStableConnectionMs` (default `10000`). Servers that open and close immediately are backed off using the server's `retry:` delay as the base (capped by `maxRetryIntervalMs`). Set `minStableConnectionMs: 0` for 3.x behavior.
-- **Redirects (iOS/Android)**: Unfollowed 3xx responses (such as `304`) now end in `failed` (`reason: 'invalid_response'`), matching Web instead of reconnecting forever.
-- **Auth limit (Web)**: Exhausting `maxAuthRetries` via `onBeforeRequest` failures now emits a single `error` event with `reason: 'auth_limit'`, matching iOS and Android.
-- **Unnamed events & IDs**: On iOS, unnamed events now use `event: undefined` (was `'message'`) and missing IDs use `id: undefined` (was `''`). Across all three platforms, events without an `id:` field carry the last seen ID, including across reconnects.
-- **`getStats()` after `dispose()`**: `getStats()` on a disposed client now throws `NitroSseDisposedError` instead of returning zeroed metrics. `useNitroSse().getStats()` still returns `undefined`.
-- **Exports**: Removed internal exports (`NitroSseClient`, `FetchSseDriver`, `validateConfig`, `sanitizeHeaders`, `warnInsecureCredentials`, `safeSerializeConfig`).
-- **Android minimum**: Requires API level 24 (Android 7.0). The fallback network monitor for API 23 is removed, so apps with `minSdkVersion` 23 must raise it.
-- **`reconnecting` events**: A `reconnecting` state event (and `onStateChange`) is now sent for every scheduled retry, not only when the state changes.
-- **`addEventListener()` return type**: Returns a function that removes the listener. Only custom implementations or typed mocks of `SseClient` need to change.
-- **Peer dependency**: Now requires `react-native-nitro-modules >= 0.37.2`.
+- **Client**: Pass options to `createNitroSse(options)`. Removed `setup()` and `isConnected`.
+- **Headers**: `setHeaders()` replaces `updateHeaders()` and replaces all headers instead of merging.
+- **Named events**: Now go only to their own listeners, not to `message` / `onMessage`. Server events named `open`, `error`, `close`, `heartbeat`, or `state` go to `message` listeners (hook: `events[name]`).
+- **Event fields**: `SseEvent` is now a union on `type`. `statusCode` is only on `open` events and HTTP errors; use `reason` instead of `-1`. On iOS, unnamed events and missing IDs are now `undefined`.
+- **`autoParseJSON`**: `parsedData` can now be any JSON value and is `unknown` by default.
+- **Heartbeats**: Only sent when a `heartbeat` listener or `onHeartbeat` is set.
+- **States**: Removed `stale`. Retries now stay in `reconnecting`, which is sent for every scheduled retry.
+- **Backoff**: Now resets after a message or `minStableConnectionMs` (default `10000`), not on every open.
+- **Redirects (iOS/Android)**: Unfollowed 3xx responses now end in `failed`, matching Web.
+- **POST `Content-Type` (iOS)**: Now defaults to `application/json`, matching Android and Web.
+- **Removed**: `mock`, `injectMockEvent()`, `NitroSseStateError`, and internal exports. `getStats()` now throws after `dispose()`.
+- **Requirements**: `react-native-nitro-modules >= 0.37.2` and Android API 24.
 
 ### Features
 
-- Added `reason` to `error` events, `reconnecting`/`failed` state events, the `useNitroSse` return value, and the second argument of `onStateChange`. `useNitroSse` reports client creation failures as `failed` with `reason: 'invalid_config'`.
-- Added the `minStableConnectionMs` option.
-- `onBeforeRequest` receives a context with `attempt` and `lastStatusCode`, so it can replace a cached token that the server refused with `401`.
-- Added `retryDelayMs` and `attempt` to the `reconnecting` state events of scheduled retries and to the `useNitroSse` return value, for reconnect countdowns.
-- `addEventListener()` returns a function that removes the listener.
-- Added the `react-native-nitro-sse/web` entry, for tests that run the Web client in React Native's Jest preset with a mocked `fetch`.
-- Added the `credentials` option (Web), so cookies can be sent to another origin.
+- **`reason`**: Tells why the stream is `reconnecting` or `failed`.
+- **Retry countdown**: Added `retryDelayMs` and `attempt`.
+- **`onBeforeRequest`**: Now receives `attempt` and `lastStatusCode`, so you can refresh a token after a `401`.
+- **`addEventListener()`**: Returns a function that removes the listener.
+- **Web**: Added the `credentials` option, SSR support, and `react-native-nitro-sse/web` for Jest.
 
 ### Fixed
 
-- Removed the `engines` field from `package.json` so installs are not blocked on unsupported Node versions.
-- **Listener re-entrancy (Web)**: Listeners can safely call `start()`, `restart()`, or `stop()`, matching iOS and Android, and `getState()` inside an `error` listener reflects `reconnecting` or `failed`.
-- **Listener re-entrancy (Android)**: `start()`, `restart()`, and `stop()` called from an `error` listener are no longer ignored or undone by the failure being reported, and `getState()` there already reflects `reconnecting` or `failed`.
-- **Skipped events on resume (Android)**: Calling `restart()` or `stop()`, going to background, or losing the network while events were waiting for delivery dropped them but still sent a `Last-Event-ID` past them, so the server never resent them. The ID now advances only as events are delivered.
-- **`stop()` undone by a resume (Android)**: `stop()` called just as the network or the app's foreground state changed could be ignored, so the stream reconnected on its own.
-- **POST `Content-Type` (iOS)**: A POST `body` without a `Content-Type` header is now sent as `application/json`, matching Android and Web, instead of `application/x-www-form-urlencoded`. If your server relies on the old type, set the header yourself.
-- **`body` with GET (iOS)**: The `body` is now ignored for GET requests, matching Android and Web. The request used to fail before it was sent and was retried as a network error.
-- **Overlapping connection attempts (Android)**: `start()` right before a restart caused by a network change could leave the new connection open but ignored, with the state stuck at `reconnecting`.
-- **Stale `reason` after `restart()`**: Calling `restart()` while `reconnecting` now emits a `reconnecting` state event without a `reason`. `useNitroSse` kept showing the reason of the earlier failure when `restart()` was called from `onError` or on the returned `client`.
-- **`connectionTimeoutMs: 0`**: `0` (no limit) no longer makes every `onBeforeRequest` time out at once.
-- **Very long timeouts**: `connectionTimeoutMs`, `readTimeoutMs`, `batchingIntervalMs`, and `maxRetryIntervalMs` are limited to 2,147,483,647 ms (about 24.8 days). Longer values fired at once on Web, so the stream reconnected in a loop.
-- **Event IDs outside ASCII**: `Last-Event-ID` is now sent as UTF-8, as WHATWG requires. An ID such as `msg-→` used to stop reconnecting on Android, was cut off on iOS, and could not be sent on Web. Line breaks and NUL are removed from IDs passed to `setLastProcessedId()`.
-- **Text starting with a combining mark (iOS)**: Events such as `data:ี` (common when streaming Thai or Hindi text token by token) were dropped, or delivered with an extra leading space.
-- **Case-insensitive headers**: Header names are matched case-insensitively on Web, iOS, and Android. Headers from `onBeforeRequest` replace matching static headers regardless of casing, and lowercase `accept`/`cache-control` headers override Web defaults instead of appending.
-- **Invalid request headers (Web)**: Headers rejected by `fetch()` (such as non-Latin-1 values) now fail with `reason: 'invalid_config'` instead of retrying forever as network errors, matching Android.
-- **Event names with whitespace**: Surrounding whitespace is trimmed when matching listeners (e.g. `event: price ` matches `price`, and whitespace-only names are treated as unnamed).
-- **`useNitroSse` headers**: Headers set via `setHeaders()` persist across client recreations until the `headers` option changes. If client creation fails due to invalid `headers`, the hook retries automatically once `headers` change. `setHeaders()` works the same way before a client exists: it was ignored with a warning.
-- **`getStats()` parity**: `disconnectReason` is `'server_error'` for every HTTP response that is not a valid stream (Web reported `'timeout'` for HTTP `408`; iOS and Android reported `'network_error'` for other 2xx and unfollowed 3xx). Errors the client raises itself (`invalid_config`, `interceptor_error`, `auth_limit` from `onBeforeRequest`, `max_reconnect_attempts`) now set `lastErrorTime` on iOS and Android too, set `lastErrorCode` to their `reason` on every platform, and leave `disconnectReason` unchanged.
-- **Memory while JS is busy (iOS/Android)**: Events waiting for a blocked JS thread no longer pile up without limit. Reading from the network pauses at about 16 MB of waiting events and resumes as JS catches up; no event is dropped. `maxBufferSize` alone did not prevent this, because it only flushes to JS sooner.
-- **Large bursts (Android)**: Delivery no longer slows down as unprocessed events pile up, such as when a server replays a long history. Queuing an event used to cost more the longer the queue was; events that arrive together now share one task.
-- **Negative `maxReconnectAttempts`**: A negative value other than `-1` is now treated as `-1` (infinite) on every platform. Android used to truncate values between `-1` and `0` to `0` (no reconnects).
-- **`start()` while reconnecting (iOS/Web)**: Retrying immediately now cancels a reconnect attempt that is already in flight instead of leaving its connection open.
-- **Strict ESM & Web bundling**: Built entry files work with strict ESM (Webpack 5 `fullySpecified`), importing the package in Node (such as for server-side rendering) loads the Web entry, and `index.web.js` no longer imports `react-native` or `react-native-nitro-modules`—even when using `useNitroSse` alone.
-
-### Documentation
-
-- Documented why HTTP `403` is retried when `onBeforeRequest` is configured.
+- **Lost events (Android)**: `Last-Event-ID` no longer skips events that were not delivered before a reconnect.
+- **Connection state (Android)**: Fixed streams that got stuck or reconnected after `stop()` during network or app state changes.
+- **Calls from listeners (Web/Android)**: `start()`, `restart()`, and `stop()` now work inside listeners.
+- **Thai and Hindi text (iOS)**: Fixed dropped events and extra spaces when streaming text.
+- **Event IDs**: IDs with non-ASCII characters no longer break reconnects.
+- **Headers**: Names are now case-insensitive on all platforms. Invalid headers on Web no longer retry forever.
+- **Timeouts**: Fixed `connectionTimeoutMs: 0`, and very long timeouts on Web.
+- **Memory (iOS/Android)**: Reading now pauses when JS is busy, so waiting events no longer fill memory.
+- **Performance (Android)**: Large bursts of events are now delivered faster.
+- **Install**: Removed the `engines` limit. Web-only projects no longer need `react-native` or `react-native-nitro-modules`.
 
 ## 3.3.1
 
