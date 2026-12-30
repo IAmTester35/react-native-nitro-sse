@@ -220,6 +220,7 @@ All client options above, plus:
 Also returns `start()`, `stop()`, `restart()`, `flush()`, `setHeaders()`, `setLastProcessedId()`, and `getStats()` from the client:
 
 - `setHeaders()` applies until the `headers` option changes.
+- Changing or removing `headers` does not reconnect. To drop credentials from an open stream, for example after a logout, call `stop()`, or `setHeaders({})` and then `restart()`.
 - `setLastProcessedId()` only works when `isReady` is `true`.
 
 </details>

@@ -16,6 +16,7 @@ const sse = createNitroSse({ url, onBatch: onEvents });
 - To change the URL or options, call `dispose()` and create a new client.
 - `isConnected`: Use `state` (`connecting`, `open`, or `reconnecting`).
 - `updateHeaders()`: Use `setHeaders()`. It replaces all headers instead of merging.
+- In the hook, removing a header or setting `headers` to `undefined` no longer reconnects. The open stream keeps its old headers, including `Authorization`, until the next connection. After a logout, call `stop()`, or `setHeaders({})` and then `restart()`.
 - `getStats()`: Throws `NitroSseDisposedError` after `dispose()`.
 - Removed `mock`, `injectMockEvent()`, `NitroSseStateError`, `NitroSseClient`, `FetchSseDriver`, `validateConfig`, `sanitizeHeaders`, `warnInsecureCredentials`, and `safeSerializeConfig`.
 
@@ -46,3 +47,5 @@ sse.addEventListener('price', (e) => updatePrice(e.data));
 - Backoff and `maxReconnectAttempts` reset after a message or 10 seconds, not on every open. Set `minStableConnectionMs: 0` for the 3.x behavior.
 - On iOS and Android, a 3xx response that is not followed ends in `failed`.
 - On iOS, POST defaults to `application/json` (was `application/x-www-form-urlencoded`).
+- On Android, `Content-Type` is sent exactly as you set it, without an added `; charset=utf-8`. A POST without a `body` has no default `Content-Type`.
+- Header values with non-ASCII characters are sent as UTF-8. Android refused them, iOS cut them off, and Web sent some as Latin-1. Do not encode them yourself.
