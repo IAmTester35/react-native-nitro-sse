@@ -14,10 +14,16 @@ class SseReconnectStrategy {
     private var maxRetryIntervalMs: Double = DEFAULT_MAX_RETRY_INTERVAL_MS
     private var jitterFactor: Double = DEFAULT_JITTER_FACTOR
     private var maxReconnectAttempts: Int = -1
+    private var minStableConnectionMs: Double = DEFAULT_MIN_STABLE_CONNECTION_MS
 
     private var backoffCounter = 0
     var currentReconnectAttempts = 0
         private set
+
+    private class OpenSession(val openedAtMs: Long, var receivedData: Boolean = false)
+
+    /** The session currently open; consumed by [settleSession]. */
+    private var session: OpenSession? = null
 
     private fun Double.isValidNonNegative(): Boolean = !isNaN() && !isInfinite() && this >= 0.0
 
@@ -25,7 +31,8 @@ class SseReconnectStrategy {
         retryIntervalMs: Double,
         maxRetryIntervalMs: Double,
         jitterFactor: Double,
-        maxReconnectAttempts: Int
+        maxReconnectAttempts: Int,
+        minStableConnectionMs: Double
     ) {
         this.retryIntervalMs = if (retryIntervalMs.isValidNonNegative()) {
             retryIntervalMs
@@ -46,6 +53,11 @@ class SseReconnectStrategy {
             maxReconnectAttempts
         } else {
             -1
+        }
+        this.minStableConnectionMs = if (minStableConnectionMs.isValidNonNegative()) {
+            minStableConnectionMs
+        } else {
+            DEFAULT_MIN_STABLE_CONNECTION_MS
         }
     }
 
@@ -92,15 +104,45 @@ class SseReconnectStrategy {
         return ++currentReconnectAttempts
     }
 
+    val hasOpenSession: Boolean
+        get() = session != null
+
+    fun markSessionOpened(nowMs: Long) {
+        session = OpenSession(nowMs)
+    }
+
+    /**
+     * Records a data event; comments, `retry:` and lone `id:` fields do not count. No-op without an open session.
+     */
+    fun markDataReceived() {
+        session?.receivedData = true
+    }
+
+    /**
+     * Ends the current session. Resets the backoff and attempt counters if it proved stable: it received
+     * data or stayed open for [minStableConnectionMs]. Returns whether it was stable.
+     */
+    fun settleSession(nowMs: Long): Boolean {
+        val stable = session?.let { it.receivedData || nowMs - it.openedAtMs >= minStableConnectionMs } ?: false
+        session = null
+        if (stable) reset()
+        return stable
+    }
+
+    /**
+     * Clears the backoff exponent, the attempt counter and any open session.
+     */
     fun reset() {
         backoffCounter = 0
         currentReconnectAttempts = 0
+        session = null
     }
 
     companion object {
         private const val DEFAULT_RETRY_INTERVAL_MS = 1000.0
         private const val DEFAULT_MAX_RETRY_INTERVAL_MS = 30000.0
         private const val DEFAULT_JITTER_FACTOR = 0.5
+        private const val DEFAULT_MIN_STABLE_CONNECTION_MS = 10000.0
         private const val MIN_RETRY_DELAY_MS = 1000L
         private const val MILLIS_PER_SECOND = 1000L
 

@@ -2,14 +2,12 @@ package com.margelo.nitro.nitrosse
 
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
-import okio.BufferedSource
 import okio.ForwardingSource
 import okio.buffer
 import java.io.IOException
@@ -35,7 +33,6 @@ class InvalidContentTypeException(message: String) : IOException(message)
  */
 interface SseEventSource {
     fun cancel()
-    fun request(): Request
 }
 
 /**
@@ -43,19 +40,23 @@ interface SseEventSource {
  */
 interface SseConnectionDelegate {
     fun connectionDidOpen(response: Response, requestId: String)
-    fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String)
+    /** [updatesLastEventId] is true if the message itself has an `id:` field, rather than an earlier one. */
+    fun connectionDidReceiveMessage(
+        id: String?,
+        type: String?,
+        data: String,
+        requestId: String,
+        updatesLastEventId: Boolean = false
+    )
     fun connectionDidReceiveComment(comment: String, requestId: String) {}
     fun connectionDidReceiveRetry(retryMs: Long, requestId: String) {}
+    /** The stream changed the last event ID without a message. */
     fun connectionDidUpdateLastEventId(id: String?, requestId: String) {}
     fun connectionDidReceiveDataChunk(decompressedBytes: Long, requestId: String) {}
     fun connectionDidParseLines(count: Int, requestId: String) {}
     fun connectionDidEncounterParseError(requestId: String) {}
     fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {}
     fun connectionDidClose(requestId: String)
-}
-
-fun SseConnectionDelegate.connectionDidFail(t: Throwable?, response: Response?, requestId: String) {
-    connectionDidFail(t, response, null, requestId)
 }
 
 private fun dispatchInvalidContentType(
@@ -95,7 +96,9 @@ internal class RealSseEventSource(
     private val client: OkHttpClient,
     private val request: Request,
     private val delegate: SseConnectionDelegate,
-    private val requestId: String
+    private val requestId: String,
+    private val initialLastEventId: String? = null,
+    private val deliveryGate: SseDeliveryGate = SseDeliveryGate()
 ) : SseEventSource, Callback {
     private var call: Call? = null
     @Volatile
@@ -113,13 +116,12 @@ internal class RealSseEventSource(
         newCall.enqueue(this)
     }
 
-    override fun request(): Request = request
-
     override fun cancel() {
         synchronized(this) {
             isCancelled = true
             call?.cancel()
         }
+        deliveryGate.wakeReader()
     }
 
     override fun onFailure(call: Call, e: IOException) {
@@ -151,9 +153,9 @@ internal class RealSseEventSource(
     }
 
     private fun createReaderCallback(): SseEventReader.Callback = object : SseEventReader.Callback {
-        override fun onEvent(id: String?, type: String?, data: String) {
+        override fun onEvent(id: String?, type: String?, data: String, updatesLastEventId: Boolean) {
             if (!isCancelled) {
-                delegate.connectionDidReceiveMessage(id, type, data, requestId)
+                delegate.connectionDidReceiveMessage(id, type, data, requestId, updatesLastEventId)
             }
         }
 
@@ -194,10 +196,10 @@ internal class RealSseEventSource(
                     return read
                 }
             }
-            val reader = SseEventReader(decompressedSource.buffer())
+            val reader = SseEventReader(decompressedSource.buffer(), initialLastEventId)
             val callback = createReaderCallback()
 
-            while (!isCancelled && reader.processNextEvent(callback)) {
+            while (deliveryGate.awaitCapacity { isCancelled } && reader.processNextEvent(callback)) {
                 // Read and dispatch events sequentially
             }
 
@@ -246,10 +248,18 @@ internal class RealSseEventSource(
 /**
  * Creates OkHttp [EventSource] instances and builds sanitized SSE [Request] objects.
  */
-class SseConnectionHandler(private val delegate: SseConnectionDelegate) {
+internal class SseConnectionHandler(
+    private val delegate: SseConnectionDelegate,
+    private val deliveryGate: SseDeliveryGate = SseDeliveryGate()
+) {
 
-    fun createEventSource(client: OkHttpClient, request: Request, requestId: String): SseEventSource {
-        val eventSource = RealSseEventSource(client, request, delegate, requestId)
+    fun createEventSource(
+        client: OkHttpClient,
+        request: Request,
+        requestId: String,
+        initialLastEventId: String? = null
+    ): SseEventSource {
+        val eventSource = RealSseEventSource(client, request, delegate, requestId, initialLastEventId, deliveryGate)
         eventSource.connect()
         return eventSource
     }
@@ -271,25 +281,44 @@ class SseConnectionHandler(private val delegate: SseConnectionDelegate) {
                 if (!k.equals("Last-Event-ID", ignoreCase = true) &&
                     !k.equals("Accept-Encoding", ignoreCase = true)
                 ) {
-                    requestBuilder.header(k, v)
+                    requestBuilder.utf8Header(k, v)
                 }
             }
 
-            currentLastId?.let {
-                if (it.isNotEmpty()) requestBuilder.header("Last-Event-ID", it)
+            if (!currentLastId.isNullOrEmpty()) {
+                // Not checked: the parser cannot produce line breaks, and the JS client strips them from an ID the
+                // app sets. Any other character comes from the server and must not end the stream.
+                requestBuilder.uncheckedHeader("Last-Event-ID", currentLastId)
             }
 
             if (currentConfig.method == HttpMethod.POST) {
-                val customContentType = currentConfig.headers?.entries?.firstOrNull {
-                    it.key.equals("Content-Type", ignoreCase = true)
-                }?.value
-                val mediaType = (customContentType ?: "application/json").toMediaType()
-                val body = (currentConfig.body ?: "").toRequestBody(mediaType)
-                requestBuilder.post(body)
+                val body = currentConfig.body.orEmpty()
+                val hasContentType = currentConfig.headers.orEmpty().keys.any {
+                    it.equals("Content-Type", ignoreCase = true)
+                }
+                if (body.isNotEmpty() && !hasContentType) {
+                    requestBuilder.header("Content-Type", "application/json")
+                }
+                // Bytes without a media type: OkHttp would add a charset to the header (iOS and Web do not).
+                requestBuilder.post(body.toByteArray().toRequestBody())
             }
 
             requestBuilder.tag(String::class.java, newRequestId)
             return requestBuilder.build()
+        }
+
+        private val NON_ASCII = Regex("[^\\u0000-\\u007F]")
+
+        /** Sets a header whose value may have characters outside ASCII, which `header()` refuses. */
+        private fun Request.Builder.utf8Header(name: String, value: String) {
+            // Checks the name, and the value for control characters
+            header(name, value.replace(NON_ASCII, "?"))
+            if (NON_ASCII.containsMatchIn(value)) uncheckedHeader(name, value)
+        }
+
+        /** OkHttp writes header values as UTF-8. */
+        private fun Request.Builder.uncheckedHeader(name: String, value: String) {
+            headers(build().headers.newBuilder().removeAll(name).addUnsafeNonAscii(name, value).build())
         }
     }
 }

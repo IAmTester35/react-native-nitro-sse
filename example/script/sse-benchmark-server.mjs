@@ -156,12 +156,13 @@ const server = http.createServer((req, res) => {
                 ? `${fmt(r.throughput)} ± ${r.stdDev.throughput}`
                 : fmt(r.throughput);
               const latAvgStr = r.latency
-                ? (r.latency.stdDevMs || r.stdDev?.latencyAvgMs)
-                  ? `${r.latency.avgMs} ± ${r.latency.stdDevMs || r.stdDev?.latencyAvgMs} ms`
+                ? r.stdDev?.latencyAvgMs
+                  ? `${r.latency.avgMs} ± ${r.stdDev.latencyAvgMs} ms`
                   : `${r.latency.avgMs} ms`
                 : '-';
               return {
                 'Scenario': r.name,
+                'Failed runs': r.failedRuns ?? 0,
                 'Target (ev/s)': fmt(r.targetRate),
                 'Actual (ev/s)': tpStr,
                 'Data (KB/s)': fmt(r.dataRateKBps ?? 0),
@@ -282,7 +283,7 @@ const server = http.createServer((req, res) => {
 
     sendBatch();
 
-    req.on('close', () => {
+    res.on('close', () => {
       isClosed = true;
       if (timer) clearTimeout(timer);
       console.log(`[SSE Server] Connection closed by client (Sent: ${sent}).`);

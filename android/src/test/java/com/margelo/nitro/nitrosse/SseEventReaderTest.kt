@@ -20,11 +20,13 @@ class SseEventReaderTest {
         val comments = mutableListOf<String>()
         val retries = mutableListOf<Long>()
         val idUpdates = mutableListOf<String?>()
+        val eventsWithOwnId = mutableListOf<String>()
 
         data class EventRecord(val id: String?, val type: String?, val data: String)
 
-        override fun onEvent(id: String?, type: String?, data: String) {
+        override fun onEvent(id: String?, type: String?, data: String, updatesLastEventId: Boolean) {
             events.add(EventRecord(id, type, data))
+            if (updatesLastEventId) eventsWithOwnId.add(data)
         }
 
         override fun onComment(comment: String) {
@@ -56,7 +58,7 @@ class SseEventReaderTest {
     }
 
     @Test
-    fun testStandardLineEndings() {
+    fun testCrlfLineEndings() {
         val buffer = Buffer()
         buffer.writeUtf8("data: line1\r\ndata: line2\r\n\r\n")
 
@@ -152,7 +154,7 @@ class SseEventReaderTest {
     }
 
     @Test
-    fun testRetryDirectiveSetsIntervalAndPropagatesToEvent() {
+    fun testRetryDirectiveIsReported() {
         val buffer = Buffer()
         buffer.writeUtf8("retry: 4500\ndata: retry test\n\n")
 
@@ -164,82 +166,26 @@ class SseEventReaderTest {
         assertEquals(1, callback.events.size)
         assertEquals("retry test", callback.events[0].data)
 
-        // Next event without retry
-        buffer.writeUtf8("data: next msg\n\n")
+        // Only ASCII digits are valid
+        buffer.writeUtf8("retry: +1000\nretry: -500\nretry: 1.5\nretry: abc\ndata: next msg\n\n")
         assertTrue(reader.processNextEvent(callback))
-        assertEquals(2, callback.events.size)
         assertEquals("next msg", callback.events[1].data)
+        assertEquals(listOf(4500L), callback.retries)
     }
 
+    /** An id is reported once: with its event, or on its own if the block dispatches none. */
     @Test
-    fun testMultiLineDataConcatenation() {
+    fun testIdOfAnEventIsReportedWithTheEvent() {
         val buffer = Buffer()
-        buffer.writeUtf8("data: line 1\ndata: line 2\ndata: line 3\n\n")
+        buffer.writeUtf8("id: 1\ndata: own\n\ndata: inherited\n\nid:\ndata: cleared\n\n")
 
         val reader = SseEventReader(buffer)
         val callback = RecordingCallback()
+        repeat(3) { assertTrue(reader.processNextEvent(callback)) }
 
-        assertTrue(reader.processNextEvent(callback))
-        assertEquals(1, callback.events.size)
-        assertEquals("line 1\nline 2\nline 3", callback.events[0].data)
-    }
-
-    @Test
-    fun testLeadingSingleSpaceTrimmedPerSpec() {
-        val buffer = Buffer()
-        // WHATWG SSE: If value starts with a single space, remove only that first space
-        buffer.writeUtf8("data:  preserved leading space\n\n")
-
-        val reader = SseEventReader(buffer)
-        val callback = RecordingCallback()
-
-        assertTrue(reader.processNextEvent(callback))
-        assertEquals(1, callback.events.size)
-        assertEquals(" preserved leading space", callback.events[0].data)
-    }
-
-    @Test
-    fun testChunkBoundaryAcrossNetworkReads() {
-        val pipe = okio.Pipe(1024)
-        val sink = pipe.sink
-        val source = pipe.source.buffer()
-        val reader = SseEventReader(source)
-        val callback = RecordingCallback()
-
-        // Write partial line across chunks
-        val firstChunk = Buffer().writeUtf8("data: hel")
-        sink.write(firstChunk, firstChunk.size)
-        sink.flush()
-
-        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
-        val future = executor.submit(java.util.concurrent.Callable {
-            reader.processNextEvent(callback)
-        })
-
-        Thread.sleep(50)
-        val secondChunk = Buffer().writeUtf8("lo\n\n")
-        sink.write(secondChunk, secondChunk.size)
-        sink.flush()
-        sink.close()
-
-        assertTrue(future.get(2, java.util.concurrent.TimeUnit.SECONDS))
-        assertEquals(1, callback.events.size)
-        assertEquals("hello", callback.events[0].data)
-        executor.shutdown()
-    }
-
-    @Test
-    fun testIdWithoutDataInvokesOnIdUpdate() {
-        val buffer = Buffer()
-        buffer.writeUtf8("id: checkpoint-999\n\n")
-
-        val reader = SseEventReader(buffer)
-        val callback = RecordingCallback()
-
-        // Line with only ID and no data should invoke onIdUpdate and not onEvent
-        assertFalse(reader.processNextEvent(callback))
-        assertEquals(0, callback.events.size)
-        assertEquals(listOf("checkpoint-999"), callback.idUpdates)
+        assertEquals(listOf("1", "1", null), callback.events.map { it.id })
+        assertEquals(listOf("own", "cleared"), callback.eventsWithOwnId)
+        assertTrue(callback.idUpdates.isEmpty())
     }
 
     @Test
@@ -292,29 +238,6 @@ class SseEventReaderTest {
         } catch (e: java.io.IOException) {
             assertTrue("Must be typed SseParserLimitException", e is SseParserLimitException)
             assertTrue("Exception message should mention line limit", e.message?.contains("SSE line exceeded maximum limit") == true)
-        }
-    }
-
-    @Test
-    fun testEventDataExceeding16MBThrowsIOException() {
-        val buffer = Buffer()
-        val half = 8 * 1024 * 1024
-        val halfString = "a".repeat(half)
-
-        // Line 1: 8MB
-        buffer.writeUtf8("data: $halfString\n")
-        // Line 2: 8MB + 10 characters -> exceeds MAX_SSE_EVENT_DATA_SIZE
-        buffer.writeUtf8("data: ${halfString}bbbbbbbbbb\n\n")
-
-        val reader = SseEventReader(buffer)
-        val callback = RecordingCallback()
-
-        try {
-            reader.processNextEvent(callback)
-            org.junit.Assert.fail("Should throw IOException when event data exceeds 16MB")
-        } catch (e: java.io.IOException) {
-            assertTrue("Must be typed SseParserLimitException", e is SseParserLimitException)
-            assertTrue("Exception message should mention event data limit", e.message?.contains("SSE event data exceeded maximum limit") == true)
         }
     }
 

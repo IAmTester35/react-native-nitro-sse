@@ -85,19 +85,22 @@ DevTools Inspector only captures native sockets registered via `NitroSseNetworkI
 
 ---
 
-## 6. Mock Streaming Warning in Production Build
+## 6. Simulating a Stream Without a Backend
+
+The library has no built-in simulation (passing the 3.x `mock` option throws `NitroSseValidationError`): point `url` at the local test server `example/script/sse-server.mjs` (`yarn server`, `http://localhost:33333/events`; `http://10.0.2.2:33333/events` on the Android emulator). Its CORS headers also cover the Web driver, except that a page on another origin cannot read `Retry-After`.
+
+---
+
+## 7. Stream Stops After About 16 MB
 
 ### Symptom:
-App logs display yellow warning banner: `[react-native-nitro-sse] WARNING: MOCK STREAMING IS ENABLED!`.
+A native stream delivers about 16 MB of events, then nothing more, while its state stays `open`.
 
 ### Cause:
-The `mock` configuration option remains inside `SseConfig` when calling `setup()`.
+Native waits for `acknowledgeBatch()`, which the JS half calls after each batch. Either a listener blocks the JS thread, or the app runs an older JS bundle than its native code. Gradle does not track `lib/`, so a release build of the example app can reuse a stale bundle.
 
 ### Resolution:
-`NitroSseClient.ts` strips `mock` settings automatically when `__DEV__ === false`. To strictly prevent leaks, wrap mock configs with environment flags:
-```tsx
-sse.setup({
-  url: 'https://api.example.com/stream',
-  mock: __DEV__ ? myMockConfig : undefined
-});
+```bash
+yarn prepare
+cd example/android && ./gradlew :app:createBundleReleaseJsAndAssets --rerun
 ```

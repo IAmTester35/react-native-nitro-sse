@@ -51,7 +51,8 @@ android {
   compileSdkVersion getExtOrDefault("compileSdkVersion")
 
   defaultConfig {
-    minSdkVersion getExtOrDefault("minSdkVersion")
+    // Never below our own minimum: the network monitor needs API 24, so a lower app value must fail the build.
+    minSdkVersion Math.max(NitroSse.minSdkVersion, getExtOrDefault("minSdkVersion").toInteger())
     targetSdkVersion getExtOrDefault("targetSdkVersion")
 
     externalNativeBuild {
@@ -100,7 +101,6 @@ android {
   }
 
   buildFeatures {
-    buildConfig true
     prefab true
   }
 
@@ -133,7 +133,6 @@ dependencies {
   implementation "androidx.lifecycle:lifecycle-process:2.8.7"
 
   testImplementation "junit:junit:4.13.2"
-  testImplementation "org.json:json:20240303"
   testImplementation "org.robolectric:robolectric:4.14.1"
   testImplementation "androidx.test:core:1.6.1"
   testImplementation "org.mockito:mockito-core:5.5.0"

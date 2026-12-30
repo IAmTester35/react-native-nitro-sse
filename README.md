@@ -1,28 +1,28 @@
 # react-native-nitro-sse
 
-Server-Sent Events (SSE) client for React Native built on Nitro Modules (JSI) with seamless Web support, delivering low-latency streaming, resilient reconnection, and native-grade performance.
+Server-Sent Events (SSE) client for React Native, built on Nitro Modules (JSI), with Web support.
 
 ---
 
 ## Features
 
-- **JSI Execution (Native)**: Direct synchronous JS-to-native calls via Nitro Modules on iOS and Android.
-- **Universal Web Support**: Pure JS driver powered by the Fetch & ReadableStream API for React Native Web and Web browsers.
-- **Reconnection**: Exponential backoff with jitter and HTTP 429 (`Retry-After`) handling.
-- **Event Batching**: Configurable batch interval and buffer size limits.
-- **Lifecycle & Network**: Automatic pause and resume on app state or network transitions.
-- **Heartbeat Detection**: Inactive connection detection via SSE comment pings (`:`).
-- **Diagnostics**: Network inspection via DevTools and local stream simulation in development.
+- **Native (iOS/Android)**: Streams through URLSession and OkHttp, connected to JS with Nitro Modules.
+- **Web**: Pure JS client built on Fetch Streams.
+- **Reconnection**: Exponential backoff with jitter. Supports `retry:` and `Retry-After`.
+- **Token refresh**: Get new headers before every connection with `onBeforeRequest`.
+- **Lifecycle & Network**: Pauses and resumes when the app state or network changes.
+- **Event Batching**: Configurable batch interval and buffer size.
+- **Diagnostics**: DevTools network inspection and connection metrics (`getStats()`).
 
 ---
 
 ## Platform Support
 
-| Platform    | Implementation                           |
-| :---------- | :--------------------------------------- |
-| **iOS**     | Nitro Modules (JSI) + URLSession         |
-| **Android** | Nitro Modules (JSI) + OkHttp             |
-| **Web**     | Pure JS `FetchSseDriver` (Fetch Streams) |
+| Platform    | Implementation             | Requires           |
+| :---------- | :------------------------- | :----------------- |
+| **iOS**     | Nitro Modules + URLSession | —                  |
+| **Android** | Nitro Modules + OkHttp     | API 24 (Android 7) |
+| **Web**     | Fetch Streams              | —                  |
 
 ---
 
@@ -34,14 +34,17 @@ npm install react-native-nitro-sse react-native-nitro-modules
 yarn add react-native-nitro-sse react-native-nitro-modules
 ```
 
-> **Note**: `react-native-nitro-modules` is a peer dependency required for iOS and Android native compilation. On Web, the library uses the pure JS Fetch driver and does not invoke native binaries.
+> **Note**: Web-only projects do not need `react-native-nitro-modules`.
+
+Upgrading from 3.x? See the [migration guide](MIGRATION.md).
 
 <details>
 <summary><b>Compatibility Matrix</b></summary>
 
 | react-native-nitro-sse | react-native-nitro-modules |
 | :--------------------- | :------------------------- |
-| **3.0.0+**             | **0.37.2**                 |
+| **4.0.0+**             | **≥ 0.37.2**               |
+| **3.0.0 - 3.3.1**      | **0.37.2**                 |
 | **2.3.0 - 2.4.2**      | **0.35.9**                 |
 | **2.2.0 - 2.2.3**      | **0.35.4**                 |
 | **2.0.0 - 2.1.1**      | **0.35.2**                 |
@@ -53,318 +56,322 @@ yarn add react-native-nitro-sse react-native-nitro-modules
 
 ## Usage
 
-| Approach             | Primary Use Case                                     | Lifecycle                                      |
-| :------------------- | :--------------------------------------------------- | :--------------------------------------------- |
-| **`useNitroSse`**    | React components & UI views                          | Automatic (bound to component mount/unmount)   |
-| **`createNitroSse`** | Stores (Zustand/Redux), background tasks, singletons | Explicit (`setup`, `start`, `stop`, `dispose`) |
+| API                  | Use it for                                 | Lifecycle                                 |
+| :------------------- | :----------------------------------------- | :---------------------------------------- |
+| **`useNitroSse`**    | React components                           | Automatic (mount/unmount)                 |
+| **`createNitroSse`** | Stores (Zustand/Redux), services, headless | You call `start()`, `stop()`, `dispose()` |
 
----
-
-### 1. Declarative Hook (`useNitroSse`)
-
-Used inside React functional components. Binds the stream to the component lifecycle.
+### Hook
 
 ```tsx
 import { Text } from 'react-native';
 import { useNitroSse } from 'react-native-nitro-sse';
 
 interface StreamEvents {
-  user_joined: { userId: string; username: string };
   price_update: { symbol: string; price: number };
 }
 
 export function EventStream() {
-  const { state, isConnected } = useNitroSse<StreamEvents>({
+  const { state } = useNitroSse<StreamEvents>({
     url: 'https://api.example.com/events',
     headers: { Authorization: 'Bearer TOKEN' },
     autoParseJSON: true,
-    // Async interceptor called before initial connection & auto-reconnects
-    onBeforeRequest: async () => {
-      const token = await getFreshAuthToken();
-      return { Authorization: `Bearer ${token}` };
-    },
+    // Unnamed events
     onMessage: (e) => console.log(e.parsedData ?? e.data),
-    onError: (e) => console.error(e.message),
-    // Strongly-typed named event types ('event: <name>')
+    // Named events ('event: <name>')
     events: {
-      user_joined: (e) => console.log('User joined:', e.parsedData?.username),
-      price_update: (e) => console.log('Price update:', e.parsedData?.price),
+      price_update: (e) => console.log(e.parsedData?.price),
     },
+    onError: (e) => console.error(e.reason, e.message),
   });
 
-  return (
-    <Text>
-      Status: {state} ({isConnected ? 'Connected' : 'Disconnected'})
-    </Text>
-  );
+  return <Text>Status: {state}</Text>;
 }
 ```
 
-<details>
-<summary><b><code>useNitroSse</code> Options & Return Values</b></summary>
-
-#### `UseNitroSseOptions`
-
-Inherits all [`SseClientOptions`](#configuration-reference-sseclientoptions) options plus:
-
-| Option          | Type                                                               | Default | Description                                              |
-| :-------------- | :----------------------------------------------------------------- | :------ | :------------------------------------------------------- |
-| `autoStart`     | `boolean`                                                          | `true`  | Starts streaming on mount or when URL changes.           |
-| `events`        | `{ [K in keyof TEvents]?: (event: SseEvent<TEvents[K]>) => void }` | —       | Strongly-typed handlers for specific custom event types. |
-| `onMessage`     | `(event: SseEvent) => void`                                        | —       | Handler for message events.                              |
-| `onError`       | `(event: SseEvent) => void`                                        | —       | Handler for transport or connection errors.              |
-| `onOpen`        | `(event: SseEvent) => void`                                        | —       | Handler for stream open events.                          |
-| `onClose`       | `(event: SseEvent) => void`                                        | —       | Handler for stream close events.                         |
-| `onHeartbeat`   | `(event: SseEvent) => void`                                        | —       | Handler for heartbeat ping comments (`:`).               |
-| `onStateChange` | `(state: SseState) => void`                                        | —       | Handler for connection state transitions.                |
-
-#### `UseNitroSseReturn`
-
-| Property                 | Type                                        | Description                                                                                         |
-| :----------------------- | :------------------------------------------ | :-------------------------------------------------------------------------------------------------- |
-| `client`                 | `SseClient \| null`                         | Native client instance (`null` before initialization).                                              |
-| `isReady`                | `boolean`                                   | True after initial mount and client initialization.                                                 |
-| `state`                  | `SseState`                                  | `'idle' \| 'connecting' \| 'open' \| 'reconnecting' \| 'paused' \| 'stale' \| 'closed' \| 'failed'` |
-| `isConnected`            | `boolean`                                   | True when connection is active.                                                                     |
-| `start()`                | `() => void`                                | Starts the stream.                                                                                  |
-| `stop()`                 | `() => void`                                | Stops the stream.                                                                                   |
-| `restart()`              | `() => void`                                | Restarts the handshake (see lifecycle notes).                                                       |
-| `flush()`                | `() => void`                                | Immediately flushes buffered events.                                                                |
-| `updateHeaders(headers)` | `(headers: Record<string, string>) => void` | Updates headers without reconnecting.                                                               |
-| `setLastProcessedId(id)` | `(id: string) => void`                      | Sets `Last-Event-ID` for reconnects; lost if the client is re-created.                              |
-| `getStats()`             | `() => SseStats \| undefined`               | Returns connection metrics.                                                                         |
-| `injectMockEvent(event)` | `(event: Partial<SseEvent>) => void`        | Injects a mock event (development only).                                                            |
-
-</details>
-
----
-
-### 2. Imperative Client (`createNitroSse`)
-
-Used outside React component lifecycles:
-
-- State management stores (Zustand, Redux, ...).
-- Persistent connections spanning across screen navigation.
-- Background and headless tasks (React Native Headless JS, background sync).
-- Dedicated service classes or singleton modules.
+### Client
 
 ```ts
 import { createNitroSse } from 'react-native-nitro-sse';
 
-const sse = createNitroSse();
-
-sse.setup({
+const sse = createNitroSse({
   url: 'https://api.example.com/events',
   headers: { Authorization: 'Bearer TOKEN' },
   autoParseJSON: true,
-  // Dynamic header refresh for initial connection and auto-reconnects
-  onBeforeRequest: async () => {
-    const token = await getFreshAuthToken();
-    return { Authorization: `Bearer ${token}` };
-  },
 });
 
-// Event listeners
+// Unnamed events
 sse.addEventListener('message', (e) => console.log(e.parsedData ?? e.data));
-sse.addEventListener('user_joined', (e) => console.log('Joined:', e.data));
-sse.addEventListener('error', (e) => console.error(e.message));
+// Named events ('event: <name>')
+sse.addEventListener('price_update', (e) => console.log(e.data));
+sse.addEventListener('error', (e) => console.error(e.reason, e.message));
 
-// Connection controls
 sse.start();
 
-// Disposal
 // sse.dispose();
 ```
 
+To change the URL or options, call `dispose()` and create a new client. To change headers, call `setHeaders()`.
+
+### Refreshing tokens
+
+`onBeforeRequest` runs before every connection, including reconnects. The headers it returns are merged over `headers`.
+
+```ts
+const sse = createNitroSse({
+  url: 'https://api.example.com/events',
+  onBeforeRequest: async ({ lastStatusCode }) => {
+    const token = await getToken({ forceRefresh: lastStatusCode === 401 });
+    return { Authorization: `Bearer ${token}` };
+  },
+});
+```
+
+| Context          | Description                                                                     |
+| :--------------- | :------------------------------------------------------------------------------ |
+| `attempt`        | Retry number. `0` after `start()`, `restart()`, or a network change.            |
+| `lastStatusCode` | HTTP status of the last failed request. `undefined` once the stream has opened. |
+
 ---
 
-## API & Configuration
-
-<details>
-<summary><b>Configuration Reference (<code>SseClientOptions</code>)</b></summary>
+## API Reference
 
 <a id="configuration-reference-sseclientoptions"></a>
 <a id="configuration-reference-sseconfig"></a>
 
-`SseClientOptions` is the configuration object accepted by `setup()` and `useNitroSse()`. It extends the native data struct `SseConfig` with dynamic client interceptors:
+<details>
+<summary><b>Options (<code>SseClientOptions</code>)</b></summary>
 
-| Parameter              | Type                                    | Default  | Description                                                                                                                                           |
-| :--------------------- | :-------------------------------------- | :------- | :---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `url`                  | `string`                                | —        | **Required**. Target SSE endpoint URL.                                                                                                                |
-| `method`               | `'get' \| 'post'`                       | `'get'`  | HTTP method.                                                                                                                                          |
-| `headers`              | `Record<string, string>`                | `{}`     | Request headers.                                                                                                                                      |
-| `body`                 | `string`                                | —        | Body for POST requests.                                                                                                                               |
-| `backgroundExecution`  | `boolean`                               | `false`  | (iOS) Continues streaming while app is in background.                                                                                                 |
-| `batchingIntervalMs`   | `number`                                | `0`      | Batching delay in ms (`0` dispatches immediately).                                                                                                    |
-| `maxBufferSize`        | `number`                                | `1000`   | Max buffer size before forcing event dispatch.                                                                                                        |
-| `connectionTimeoutMs`  | `number`                                | `15000`  | Socket connection timeout in ms.                                                                                                                      |
-| `readTimeoutMs`        | `number`                                | `300000` | Inactivity timeout in ms before reconnecting. Set to 2–3× the server heartbeat interval; see [Connection Lifecycle](#connection-lifecycle--recovery). |
-| `retryIntervalMs`      | `number`                                | `1000`   | Base reconnect delay in ms. All platforms enforce a `1000ms` minimum effective floor (including server `retry:` directives).                          |
-| `maxRetryIntervalMs`   | `number`                                | `30000`  | Maximum reconnect delay in ms before jitter; also caps server `retry:` and `Retry-After`.                                                             |
-| `jitterFactor`         | `number`                                | `0.5`    | Jitter factor applied to reconnect delay (`0.0` to `1.0`).                                                                                            |
-| `maxReconnectAttempts` | `number`                                | `-1`     | Max reconnect retries (`-1` = infinite, `0` = disabled).                                                                                              |
-| `maxAuthRetries`       | `number`                                | `3`      | Max consecutive 401/403 retries with `onBeforeRequest`; see [semantics](#maxauthretries-semantics).                                                   |
-| `autoParseJSON`        | `boolean`                               | `false`  | Parses JSON root objects (`'{...}'`) into `parsedData`. If `false`, use `data` and parse manually.                                                    |
-| `monitorNetwork`       | `boolean`                               | `true`   | Automatically pauses/resumes on network changes.                                                                                                      |
-| `onBeforeRequest`      | `() => Promise<Record<string, string>>` | —        | Async hook to refresh headers prior to connection attempts.                                                                                           |
-| `mock`                 | `SseMockConfig`                         | —        | Mock stream configuration (development only).                                                                                                         |
+Used by both `createNitroSse()` and `useNitroSse()`.
+
+**Request**
+
+| Option            | Type                                           | Default         | Description                                                                          |
+| :---------------- | :--------------------------------------------- | :-------------- | :----------------------------------------------------------------------------------- |
+| `url`             | `string`                                       | —               | **Required**. SSE endpoint URL.                                                      |
+| `method`          | `'get' \| 'post'`                              | `'get'`         | HTTP method.                                                                         |
+| `headers`         | `Record<string, string>`                       | `{}`            | Request headers.                                                                     |
+| `body`            | `string`                                       | —               | POST body. Sent as `application/json` unless you set `Content-Type`.                 |
+| `onBeforeRequest` | `(context) => Promise<Record<string, string>>` | —               | Returns headers before each connection. See [Refreshing tokens](#refreshing-tokens). |
+| `credentials`     | `'omit' \| 'same-origin' \| 'include'`         | `'same-origin'` | Web only. Use `'include'` to send cookies to another origin.                         |
+
+**Events**
+
+| Option               | Type                           | Default | Description                                                           |
+| :------------------- | :----------------------------- | :------ | :-------------------------------------------------------------------- |
+| `autoParseJSON`      | `boolean`                      | `false` | Parses `data` into `parsedData`. `undefined` if it is not valid JSON. |
+| `onBatch`            | `(events: SseEvent[]) => void` | —       | Receives each batch before the listeners. Does not include `close`.   |
+| `batchingIntervalMs` | `number`                       | `0`     | Batching delay. `0` sends events immediately.                         |
+| `maxBufferSize`      | `number`                       | `1000`  | Number of buffered events that forces a flush.                        |
+
+**Connection**
+
+| Option                | Type      | Default  | Description                                                                               |
+| :-------------------- | :-------- | :------- | :---------------------------------------------------------------------------------------- |
+| `connectionTimeoutMs` | `number`  | `15000`  | Time to wait for a response, and for `onBeforeRequest`. `0` means no limit.               |
+| `readTimeoutMs`       | `number`  | `300000` | Reconnects when no data arrives for this long. See [Dead connections](#dead-connections). |
+| `monitorNetwork`      | `boolean` | `true`   | Pauses and resumes on network changes.                                                    |
+| `backgroundExecution` | `boolean` | `false`  | Keeps the stream open in the background. On iOS, only for the time the system allows.     |
+
+On Android, `connectionTimeoutMs` only covers the TCP connection. The TLS handshake and response use `readTimeoutMs`.
+
+**Reconnection**
+
+| Option                  | Type     | Default | Description                                                                             |
+| :---------------------- | :------- | :------ | :-------------------------------------------------------------------------------------- |
+| `retryIntervalMs`       | `number` | `1000`  | First reconnect delay. The minimum is `1000`.                                           |
+| `maxRetryIntervalMs`    | `number` | `30000` | Longest reconnect delay, before jitter. Also limits `retry:` and `Retry-After`.         |
+| `jitterFactor`          | `number` | `0.5`   | Random part of the delay (`0.0` to `1.0`).                                              |
+| `maxReconnectAttempts`  | `number` | `-1`    | `-1` means no limit, `0` disables reconnects.                                           |
+| `maxAuthRetries`        | `number` | `3`     | Retries after `401`/`403`. See [`maxAuthRetries` semantics](#maxauthretries-semantics). |
+| `minStableConnectionMs` | `number` | `10000` | The backoff resets after a message or after this time. `0` resets on every open.        |
 
 </details>
 
 <details>
-<summary><b>Client Methods Reference (<code>SseClient</code>)</b></summary>
+<summary><b>Hook (<code>useNitroSse</code>)</b></summary>
 
-- **`start()`**: Initiates the connection. If called during reconnection backoff, immediately retries.
-- **`stop()`**: Disconnects the stream without disposing the instance.
-- **`restart()`**: Reconnects with a fresh connection handshake. Resets the auth retry counter, so it can be used to recover from `failed` (see [Connection Lifecycle & Recovery](#connection-lifecycle--recovery)).
-- **`flush()`**: Flushes pending events in the buffer immediately.
-- **`isConnected()`**: Returns boolean indicating if connection is active (`connecting`, `open`, `reconnecting`).
-- **`getState()`**: Returns current `SseState`.
-- **`getStats()`**: Returns comprehensive connection metrics across transport (`rawBytesReceived`, `decompressedBytesReceived`, `totalBytesReceived`, `chunksReceived`, `lastStatusCode`), parser (`totalEventsReceived`, `commentsReceived`, `linesParsed`, `parseErrors`, `serverRetryDelayMs`), latency (`connectedAt`, `timeToFirstByteMs`, `lastEventTime`, `lastHeartbeatTime`, `maxEventGapMs`), buffer (`eventsBuffered`, `peakBufferedEvents`, `bufferFlushCount`, `bufferOverflowCount`), and diagnostics/lifecycle (`connectionAttempts`, `reconnectCount`, `lastReconnectDelayMs`, `disconnectReason`, `lastErrorTime`, `lastErrorCode`).
-- **`updateHeaders(headers)`**: Merges new headers into current configuration without closing the connection.
-- **`setLastProcessedId(id)`**: Sets the event ID to send in `Last-Event-ID` on subsequent reconnections. Reset by every `setup()`; see [Last-Event-ID](#last-event-id).
-- **`addEventListener(type, listener)`**: Subscribes to an event type (`'message'`, `'open'`, `'close'`, `'error'`, `'heartbeat'`, `'state'`, or custom event name).
-- **`removeEventListener(type, listener)`**: Unsubscribes a specific listener.
-- **`removeAllEventListeners(type?)`**: Unregisters all listeners (or listeners for a given event type).
-- **`dispose()`**: Closes connection and releases native resources. Idempotent and safe to call multiple times.
+**Options**
+
+All client options above, plus:
+
+| Option          | Type                          | Description                                               |
+| :-------------- | :---------------------------- | :-------------------------------------------------------- |
+| `autoStart`     | `boolean`                     | Starts on mount and when the URL changes. Default `true`. |
+| `onMessage`     | `(event) => void`             | Unnamed events and `event: message`.                      |
+| `events`        | `{ [name]: (event) => void }` | Named events.                                             |
+| `onOpen`        | `(event) => void`             | The stream opened.                                        |
+| `onError`       | `(event) => void`             | The connection failed.                                    |
+| `onClose`       | `(event) => void`             | The stream was closed by `stop()`.                        |
+| `onHeartbeat`   | `(event) => void`             | SSE comments (`:`).                                       |
+| `onStateChange` | `(state, reason?) => void`    | The state changed or a retry was scheduled.               |
+
+**Return value**
+
+| Property       | Type                          | Description                                                                          |
+| :------------- | :---------------------------- | :----------------------------------------------------------------------------------- |
+| `state`        | `SseState`                    | Current [state](#connection-lifecycle--recovery).                                    |
+| `reason`       | `SseEventReason \| undefined` | Why the stream is `reconnecting` or `failed`. See [`reason` values](#reason-values). |
+| `retryDelayMs` | `number \| undefined`         | Delay before the next retry. See [Reconnect delay](#reconnect-delay).                |
+| `attempt`      | `number \| undefined`         | Number of the next retry, from `1`.                                                  |
+| `isReady`      | `boolean`                     | `true` once the client is created.                                                   |
+| `client`       | `SseClient \| null`           | The client, or `null` before it is created.                                          |
+
+Also returns `start()`, `stop()`, `restart()`, `flush()`, `setHeaders()`, `setLastProcessedId()`, and `getStats()` from the client:
+
+- `setHeaders()` applies until the `headers` option changes.
+- Changing or removing `headers` does not reconnect. To drop credentials from an open stream, for example after a logout, call `stop()`, or `setHeaders({})` and then `restart()`.
+- `setLastProcessedId()` only works when `isReady` is `true`.
 
 </details>
 
 <details>
-<summary><b>Error Handling (<code>NitroSseError</code>)</b></summary>
+<summary><b>Client (<code>SseClient</code>)</b></summary>
 
-Errors thrown by the library inherit from `NitroSseError`:
+| Method                                | Description                                                                        |
+| :------------------------------------ | :--------------------------------------------------------------------------------- |
+| `start()`                             | Starts the stream. While `reconnecting`, retries immediately.                      |
+| `stop()`                              | Closes the stream. You can start it again.                                         |
+| `restart()`                           | Closes the stream and reconnects.                                                  |
+| `dispose()`                           | Closes the stream and releases native resources. The client cannot be used again.  |
+| `isDisposed`                          | `true` after `dispose()`.                                                          |
+| `addEventListener(type, listener)`    | Adds a listener. Returns a function that removes it.                               |
+| `removeEventListener(type, listener)` | Removes a listener.                                                                |
+| `removeAllEventListeners(type?)`      | Removes all listeners, or all listeners of one type.                               |
+| `setHeaders(headers)`                 | Replaces all static headers from the next connection.                              |
+| `setLastProcessedId(id)`              | Sets `Last-Event-ID` for the next connection. See [Last-Event-ID](#last-event-id). |
+| `flush()`                             | Sends buffered events now.                                                         |
+| `getState()`                          | Returns the current [state](#connection-lifecycle--recovery).                      |
+| `getStats()`                          | Returns connection metrics.                                                        |
 
-```ts
-import { NitroSseError } from 'react-native-nitro-sse';
+**`getStats()` fields**
 
-try {
-  // ...
-} catch (err) {
-  if (err instanceof NitroSseError) {
-    console.error(`[${err.code}] ${err.message}`, err.details);
-  }
-}
-```
-
-| Error Class                   | Error Code                             | Description                                                           |
-| :---------------------------- | :------------------------------------- | :-------------------------------------------------------------------- |
-| `NitroSseModuleNotFoundError` | `NATIVE_MODULE_NOT_FOUND`              | Native Nitro module binary is missing (iOS/Android only).             |
-| `NitroSseValidationError`     | `INVALID_CONFIG` \| `INVALID_ARGUMENT` | Invalid argument or configuration parameter.                          |
-| `NitroSseStateError`          | `INVALID_STATE`                        | Method invoked in an invalid state (e.g. `start()` before `setup()`). |
-| `NitroSseDisposedError`       | `CLIENT_DISPOSED`                      | Method invoked on an already disposed client instance.                |
-
-### HTTP Error Response Bodies (`event.data`)
-
-When the server responds with an HTTP error (`statusCode >= 400`, including `401`/`403`/`408`/`429`/`503` and `4xx`/`5xx`), `error` events include the raw response body in `event.data` (up to **8192 UTF-8 bytes**, or `undefined` if the body is empty). `parsedData` is omitted on `error` events.
-
-- `event.data` is attached to **both retryable and terminal** HTTP error events so apps using `onBeforeRequest` can inspect rejection payloads immediately. Do not treat `event.data` alone as a terminal failure—check `sse.getState()` (or `onStateChange`) for `'reconnecting'` vs `'failed'`.
-- Payloads larger than 8192 UTF-8 bytes are truncated at the byte boundary, so always wrap `JSON.parse(event.data)` in `try/catch`.
-
-```ts
-sse.addEventListener('error', (event) => {
-  if (event.statusCode === 403 && event.data) {
-    try {
-      const payload = JSON.parse(event.data);
-      if (payload.code === 'input_rejected') {
-        sse.stop(); // Stop immediately instead of retrying auth
-        showAlert(payload.message);
-      }
-    } catch {
-      // Body was non-JSON (e.g. HTML) or truncated at 8192 bytes
-    }
-  }
-});
-```
+| Group      | Fields                                                                                                               |
+| :--------- | :------------------------------------------------------------------------------------------------------------------- |
+| Transport  | `rawBytesReceived`, `decompressedBytesReceived`, `totalBytesReceived`, `chunksReceived`, `lastStatusCode`            |
+| Parser     | `totalEventsReceived`, `commentsReceived`, `linesParsed`, `parseErrors`, `serverRetryDelayMs`                        |
+| Timing     | `connectedAt`, `timeToFirstByteMs`, `lastEventTime`, `lastHeartbeatTime`, `maxEventGapMs`                            |
+| Buffer     | `eventsBuffered`, `peakBufferedEvents`, `bufferFlushCount`, `bufferOverflowCount`                                    |
+| Connection | `connectionAttempts`, `reconnectCount`, `lastReconnectDelayMs`, `disconnectReason`, `lastErrorTime`, `lastErrorCode` |
 
 </details>
+
+<details>
+<summary><b>Events (<code>SseEvent</code>)</b></summary>
+
+| `type`      | Sent when                                 | Fields                                                |
+| :---------- | :---------------------------------------- | :---------------------------------------------------- |
+| `message`   | The server sends an event                 | `data`, `parsedData?`, `id?`, `event?`                |
+| `open`      | The stream opens                          | `statusCode`                                          |
+| `error`     | The connection fails                      | `message`, `reason`, `statusCode?`, `data?`, `retry?` |
+| `close`     | `stop()` closes the stream                | —                                                     |
+| `state`     | The state changes or a retry is scheduled | `state`, `reason?`, `retryDelayMs?`, `attempt?`       |
+| `heartbeat` | The server sends a comment (`:`)          | `message`                                             |
+
+- Named events (`event: <name>`) only go to listeners of that name. In development, a named event without a listener logs a warning, unless `onBatch` is set.
+- `heartbeat` events are only sent when you listen for them.
+
+</details>
+
+<details>
+<summary><b>Errors (<code>NitroSseError</code>)</b></summary>
+
+All errors thrown by the library extend `NitroSseError`, which has `code`, `message`, and `details`.
+
+| Error                         | Code                                   | Thrown when                                 |
+| :---------------------------- | :------------------------------------- | :------------------------------------------ |
+| `NitroSseValidationError`     | `INVALID_CONFIG` \| `INVALID_ARGUMENT` | An option or argument is invalid.           |
+| `NitroSseDisposedError`       | `CLIENT_DISPOSED`                      | A method is called after `dispose()`.       |
+| `NitroSseModuleNotFoundError` | `NATIVE_MODULE_NOT_FOUND`              | The native module is missing (iOS/Android). |
+
+</details>
+
+---
 
 ## Connection Lifecycle & Recovery
 
-`failed` is a **terminal** state. The library does not reconnect on its own from `failed`, even when the network returns or the app comes back to the foreground. Your app must call `start()` or `restart()` (hook: `start` / `restart`) to begin a fresh cycle; both reset the auth retry counter on every platform.
+States: `idle`, `connecting`, `open`, `reconnecting`, `paused`, `closed`, `failed`.
 
-**Common causes of `failed`:**
+- `reconnecting`: Stays until the stream opens or fails, including during a retry.
+- `paused`: No network, or the app is in the background. Resumes automatically.
+- `failed`: Does not reconnect automatically. Call `start()` or `restart()`.
 
-- HTTP `204`, or a `Content-Type` other than `text/event-stream`.
-- Any 2xx status other than `200`.
-- Any 4xx status except `401`, `403`, `408` and `429`.
-- `401`/`403` when no `onBeforeRequest` is configured.
-- `maxAuthRetries` exceeded, or `maxReconnectAttempts` exceeded.
-- A parser limit exceeded.
+### `reason` values
 
-**Retried automatically:** network errors, timeouts, `408`, `429` and `5xx`. For `429` and `503`, a `Retry-After` header is honored. Both `Retry-After` and the server's `retry:` field are capped by `maxRetryIntervalMs` (before jitter), so a server cannot postpone reconnects indefinitely.
+`error` events, and `state` events for `reconnecting` and `failed`, have a `reason`:
 
-```tsx
-const { state, start } = useNitroSse({ url, onBeforeRequest });
+| `reason`                 | Meaning                                                              | Next state                                                 |
+| :----------------------- | :------------------------------------------------------------------- | :--------------------------------------------------------- |
+| `network_error`          | The connection failed or was lost.                                   | `reconnecting`                                             |
+| `connect_timeout`        | The stream did not open in time.                                     | `reconnecting`                                             |
+| `read_timeout`           | No data for `readTimeoutMs`.                                         | `reconnecting`                                             |
+| `server_closed`          | The server closed the stream. Has no `error` event.                  | `reconnecting`                                             |
+| `interceptor_error`      | `onBeforeRequest` failed or timed out.                               | `reconnecting`                                             |
+| `http_error`             | HTTP error other than `401`/`403`.                                   | `reconnecting` for `408`, `429`, `5xx`; otherwise `failed` |
+| `auth_error`             | HTTP `401`/`403`.                                                    | `reconnecting` with `onBeforeRequest`; otherwise `failed`  |
+| `auth_limit`             | `maxAuthRetries` reached.                                            | `failed`                                                   |
+| `max_reconnect_attempts` | `maxReconnectAttempts` reached.                                      | `failed`                                                   |
+| `invalid_response`       | Not an SSE response: `204`, other 2xx, 3xx, or wrong `Content-Type`. | `failed`                                                   |
+| `invalid_config`         | Invalid URL or options, or the native module is missing.             | `failed`                                                   |
+| `parser_error`           | A line or event is larger than 16 MB.                                | `failed`                                                   |
 
-useEffect(() => {
-  if (state !== 'failed') return;
-  refreshSession().then((ok) => ok && start());
-}, [state, start]);
-```
+### Reconnect delay
+
+- The delay doubles after each failure, from `retryIntervalMs` up to `maxRetryIntervalMs`.
+- A server `retry:` value replaces `retryIntervalMs`. `Retry-After` is used for `429` and `503`.
+- The delay and `maxReconnectAttempts` reset after a message, or after the stream stays open for `minStableConnectionMs`.
+- `retryDelayMs` and `attempt` describe the scheduled retry. They are `undefined` after `restart()`.
 
 ### `maxAuthRetries` semantics
 
-| Rule                    | Behavior                                                                                                         |
-| :---------------------- | :--------------------------------------------------------------------------------------------------------------- |
-| No `onBeforeRequest`    | `401`/`403` fail immediately; `maxAuthRetries` is ignored.                                                       |
-| Counting                | Counts **consecutive** auth failures. Total attempts = `1 + maxAuthRetries`; `0` fails on the first `401`/`403`. |
-| Counter reset           | Resets to `0` when a connection opens, and on `start()` or `restart()`.                                          |
-| Interceptor failures    | An error or timeout in `onBeforeRequest` also counts (`statusCode: -1`).                                         |
-| Backoff & reconnect cap | Auth retries use the normal backoff and also count toward `maxReconnectAttempts` (`0` means no auth retry).      |
+- Without `onBeforeRequest`, `401` and `403` fail immediately.
+- With it, they are retried up to `maxAuthRetries` times in a row. Errors in `onBeforeRequest` count too.
+- The counter resets when the stream opens, and on `start()` or `restart()`.
+- These retries also count toward `maxReconnectAttempts`.
 
-### Detecting dead connections (`readTimeoutMs`)
+### HTTP error body
 
-`readTimeoutMs` is the dead-connection detector. Any received data, including `:` comment lines, resets the timer. Set it to roughly **2–3×** your server's heartbeat interval (for a 15s heartbeat, `readTimeoutMs: 45000`). The default of `300000` ms can leave a half-open connection undetected for up to 5 minutes.
+`event.data` has the response body, cut at 8192 bytes. It is also set on errors that will be retried.
+
+### Dead connections
+
+Any data resets `readTimeoutMs`, including comments (`:`). Set it to 2–3 times your server's heartbeat interval.
+
+### Slow listeners
+
+On iOS and Android, reading pauses when about 16 MB of events are waiting for JS. No event is dropped. On iOS, a pause longer than `readTimeoutMs` causes a reconnect.
+
+---
 
 ## Last-Event-ID
 
-- Every `setup(config)` resets the stored ID to the first `Last-Event-ID` header in `config.headers` (matched case-insensitively). An empty value means no ID.
-- `start()`, `stop()`, `restart()` and automatic reconnects keep the current ID.
-- `setLastProcessedId(id)` called before the first `setup()` takes precedence over the header.
-- **Hook (`useNitroSse`)**: you never call `setup()`. To resume on mount, pass `headers: { 'Last-Event-ID': savedId }`. `setLastProcessedId` only works once `isReady` is true (earlier calls only warn), and the id is not carried across client re-creation (any config change, or a removed header key).
-- To rotate an auth token, use `updateHeaders` or `onBeforeRequest` rather than calling `setup()` again, which resets the ID.
+The last event ID is sent on every reconnect. `stop()`, `start()`, and `restart()` keep it.
 
-## Differences from WHATWG EventSource
+- To resume from a saved ID, pass a `Last-Event-ID` header.
+- `event.id` is the last ID received, even if the event has no `id:` field.
+- `setLastProcessedId(id)` changes the ID for the next connection. Pass `''` to clear it.
+- In the hook, the ID is lost when an option other than `headers` changes, because the client is recreated.
 
-- Events with a name are delivered to both `message` listeners and listeners registered for that name. In a `message` handler, check `event.event` to avoid handling the same event twice. In the hook, `onMessage` also receives events routed to `events[name]`.
-- Lifecycle names (`open`, `error`, `close`, `heartbeat`, `state`) share a namespace with custom event names. Use `event.type` to tell them apart. In the hook, a server `event: open|close|error|heartbeat` also reaches `onOpen`/`onClose`/`onError`/`onHeartbeat` (with `type: 'message'`); a server `event: state` never changes `state` or calls `onStateChange`.
-- `408`, `429` and `5xx` responses are retried, instead of failing every non-200 response.
-- POST requests, custom headers and `onBeforeRequest` are supported.
+---
 
-<details>
-<summary><b>Mocking & Testing (Development Only)</b></summary>
+## Differences from EventSource
 
-Development-only mock stream simulation:
+- Supports POST, custom headers, and `onBeforeRequest`.
+- Retries `408`, `429`, and `5xx` responses.
+- Server events named `open`, `error`, `close`, `heartbeat`, or `state` go to `message` listeners. In the hook, they go to `events[name]`.
+- Ignores spaces around event names when matching listeners.
+
+---
+
+## Jest
+
+Use the Web client to test with a mocked `fetch` and no native modules. Not for iOS or Android apps.
 
 ```ts
-import { createNitroSse } from 'react-native-nitro-sse';
-
-const sse = createNitroSse();
-
-sse.setup({
-  url: 'https://api.example.com/events',
-  mock: __DEV__
-    ? {
-        mode: 'replace', // 'replace' = local mock, 'inject' = server + mocks
-        loop: true,
-        data: [
-          { type: 'open', statusCode: 200 },
-          { type: 'message', data: 'Hello' },
-          { event: 'status', data: '{"ok":true}', delayMs: 500 },
-        ],
-      }
-    : undefined,
-});
-
-sse.addEventListener('message', (e) => console.log('Message:', e.data));
-sse.start();
-
-// Programmatic event injection (development only)
-sse.injectMockEvent({ type: 'message', data: 'Test' });
+import { createNitroSse } from 'react-native-nitro-sse/web';
 ```
 
-</details>
+The package ships ES modules, so exclude it from `transformIgnorePatterns`.
 
 ---
 

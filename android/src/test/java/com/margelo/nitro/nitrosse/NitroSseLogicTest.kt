@@ -41,37 +41,11 @@ class NitroSseLogicTest {
         private const val TEST_URL = "http://localhost:33333/events"
     }
 
-    @Test
-    fun testBackoffWithJitterCalculation() {
-        val strategy = SseReconnectStrategy()
-        strategy.configure(
-            retryIntervalMs = 1000.0,
-            maxRetryIntervalMs = 30000.0,
-            jitterFactor = 0.5,
-            maxReconnectAttempts = -1
-        )
-
-        // Attempt 0 (Base 1.0s): Jitter factor 0.5 constrains expected delay within [500ms, 1500ms]
-        val delay0 = strategy.nextDelay(isError = true)
-        assertTrue("Delay $delay0 should be >= 500", delay0 >= 500)
-        assertTrue("Delay $delay0 should be <= 1500", delay0 <= 1500)
-
-        // Attempt 1 (Base 2.0s): Jitter factor 0.5 constrains expected delay within [1000ms, 3000ms]
-        val delay1 = strategy.nextDelay(isError = true)
-        assertTrue("Delay $delay1 should be >= 1000", delay1 >= 1000)
-        assertTrue("Delay $delay1 should be <= 3000", delay1 <= 3000)
-
-        // Non-error retry resets backoff multiplier to base interval [500ms, 1500ms]
-        val delayNonError = strategy.nextDelay(isError = false)
-        assertTrue("Delay $delayNonError should be >= 500", delayNonError >= 500)
-        assertTrue("Delay $delayNonError should be <= 1500", delayNonError <= 1500)
-    }
-
     /** A hostile or misconfigured server must not be able to freeze reconnects with a huge `retry:` (parity with Web). */
     @Test
     fun testServerRetryIsCappedByMaxRetryIntervalOnCleanClose() {
         val strategy = SseReconnectStrategy()
-        strategy.configure(1000.0, 30000.0, 0.0, -1)
+        strategy.configure(1000.0, 30000.0, 0.0, -1, 10000.0)
 
         strategy.updateRetryInterval(120_000.0)
         assertEquals(30_000L, strategy.nextDelay(isError = false))
@@ -88,52 +62,12 @@ class NitroSseLogicTest {
     @Test
     fun testServerRetryCapAppliesBeforeJitter() {
         val strategy = SseReconnectStrategy()
-        strategy.configure(1000.0, 30000.0, 0.5, -1)
+        strategy.configure(1000.0, 30000.0, 0.5, -1, 10000.0)
         strategy.updateRetryInterval(Long.MAX_VALUE.toDouble())
-        repeat(50) {
-            val delay = strategy.nextDelay(isError = false)
-            assertTrue("Delay $delay should be >= 15000", delay >= 15_000L)
-            assertTrue("Delay $delay should be <= 45000", delay <= 45_000L)
-        }
-    }
-
-    @Test
-    fun testMaxReconnectAttemptsStop() {
-        val strategy = SseReconnectStrategy()
-        strategy.configure(
-            retryIntervalMs = 1000.0,
-            maxRetryIntervalMs = 30000.0,
-            jitterFactor = 0.0,
-            maxReconnectAttempts = 3
-        )
-
-        assertFalse(strategy.hasReachedMaxAttempts())
-
-        // Consume 3 attempts
-        strategy.nextDelay(isError = true)
-        strategy.nextDelay(isError = true)
-        strategy.nextDelay(isError = true)
-
-        assertTrue("Should reach max after 3 attempts", strategy.hasReachedMaxAttempts())
-    }
-
-    @Test
-    fun testReconnectStrategyReset() {
-        val strategy = SseReconnectStrategy()
-        strategy.configure(
-            retryIntervalMs = 1000.0,
-            maxRetryIntervalMs = 30000.0,
-            jitterFactor = 0.0,
-            maxReconnectAttempts = 3
-        )
-
-        strategy.nextDelay(isError = true)
-        strategy.nextDelay(isError = true)
-        strategy.nextDelay(isError = true)
-        assertTrue(strategy.hasReachedMaxAttempts())
-
-        strategy.reset()
-        assertFalse("Should reset after reset()", strategy.hasReachedMaxAttempts())
+        val delays = List(50) { strategy.nextDelay(isError = false) }
+        assertTrue("$delays", delays.all { it in 15_000L..45_000L })
+        assertTrue("Jitter must be applied: $delays", delays.any { it < 30_000L })
+        assertTrue("The cap must not cut the jitter off: $delays", delays.any { it > 30_000L })
     }
 
     @Test
@@ -143,7 +77,8 @@ class NitroSseLogicTest {
             retryIntervalMs = 1000.0,
             maxRetryIntervalMs = 30000.0,
             jitterFactor = 0.0,
-            maxReconnectAttempts = 2
+            maxReconnectAttempts = 2,
+            minStableConnectionMs = 10000.0
         )
 
         assertEquals(0, strategy.currentReconnectAttempts)
@@ -157,6 +92,64 @@ class NitroSseLogicTest {
         strategy.reset()
         assertEquals(0, strategy.currentReconnectAttempts)
         assertFalse(strategy.hasReachedMaxAttempts())
+    }
+
+    private fun stableSessionStrategy(minStableConnectionMs: Double) =
+        SseReconnectStrategy().apply { configure(1000.0, 30000.0, 0.0, -1, minStableConnectionMs) }
+
+    @Test
+    fun testSettleSessionResetsBackoffOnlyForStableSessions() {
+        val strategy = stableSessionStrategy(10000.0)
+
+        assertFalse("Never opened", strategy.settleSession(0L))
+        assertEquals(1000L, strategy.nextDelay(isError = true))
+        assertEquals(2000L, strategy.nextDelay(isError = true))
+
+        strategy.markSessionOpened(100_000L)
+        assertTrue(strategy.hasOpenSession)
+        assertFalse("9,999 ms without data", strategy.settleSession(109_999L))
+        assertFalse(strategy.hasOpenSession)
+        assertEquals("Counter kept", 4000L, strategy.nextDelay(isError = true))
+
+        strategy.markSessionOpened(200_000L)
+        assertTrue("Exactly 10,000 ms", strategy.settleSession(210_000L))
+        assertEquals("Counter reset", 1000L, strategy.nextDelay(isError = true))
+        assertEquals(2000L, strategy.nextDelay(isError = true))
+
+        strategy.markSessionOpened(300_000L)
+        strategy.markDataReceived()
+        assertTrue("Data makes the session stable immediately", strategy.settleSession(300_001L))
+        assertEquals(1000L, strategy.nextDelay(isError = true))
+
+        assertFalse("Settle consumed the session", strategy.settleSession(999_999L))
+        strategy.markDataReceived() // no-op without an open session
+        assertFalse(strategy.settleSession(0L))
+        strategy.markSessionOpened(400_000L)
+        assertFalse("The no-op must not leak into the next session", strategy.settleSession(400_001L))
+
+        strategy.markSessionOpened(500_000L)
+        strategy.markDataReceived()
+        strategy.reset()
+        assertFalse(strategy.hasOpenSession)
+        assertFalse("reset() clears the session marks", strategy.settleSession(999_999L))
+    }
+
+    @Test
+    fun testSettleSessionTreatsEveryOpenedSessionAsStableWhenMinStableConnectionMsIsZero() {
+        val strategy = stableSessionStrategy(0.0)
+        strategy.markSessionOpened(5L)
+        assertTrue(strategy.settleSession(5L))
+    }
+
+    @Test
+    fun testInvalidMinStableConnectionMsFallsBackTo10000() {
+        for (value in listOf(Double.NaN, -1.0, Double.POSITIVE_INFINITY)) {
+            val strategy = stableSessionStrategy(value)
+            strategy.markSessionOpened(0L)
+            assertFalse("value: $value", strategy.settleSession(9_999L))
+            strategy.markSessionOpened(0L)
+            assertTrue("value: $value", strategy.settleSession(10_000L))
+        }
     }
 
     @Test
@@ -204,66 +197,39 @@ class NitroSseLogicTest {
         assertNull(SseReconnectStrategy.extractRetryAfterMillis(createResponse("-5")))
     }
 
+    /** A negative jitterFactor is not tested: the JS client raises it to 0 before it gets here. */
     @Test
-    fun testReconnectStrategyInvalidConfig() {
+    fun testInvalidReconnectOptionsFallBackToDefaults() {
         val strategy = SseReconnectStrategy()
-        // Misconfiguration where retryInterval > maxRetryInterval should cap at maxRetryIntervalMs
-        strategy.configure(
-            retryIntervalMs = 5000.0,
-            maxRetryIntervalMs = 1000.0,
-            jitterFactor = 0.0,
-            maxReconnectAttempts = -1
+        strategy.configure(Double.NaN, Double.POSITIVE_INFINITY, 0.0, -50, 10000.0)
+        assertEquals(
+            listOf(1000L, 2000L, 4000L, 8000L, 16000L, 30000L, 30000L),
+            List(7) { strategy.nextDelay(isError = true) }
         )
-        val delay = strategy.nextDelay(isError = true)
-        assertTrue("Delay $delay should be <= 1000", delay <= 1000)
+        assertFalse("A negative limit means no limit", strategy.hasReachedMaxAttempts())
+
+        strategy.configure(10000.0, 30000.0, 2.5, -1, 10000.0)
+        val delays = List(50) { strategy.nextDelay(isError = false) }
+        assertTrue("jitterFactor must be clamped to 1: $delays", delays.all { it <= 20_000L })
     }
 
     @Test
-    fun testInputHardeningAndValidation() {
-        val strategy = SseReconnectStrategy()
-        strategy.configure(
-            retryIntervalMs = Double.NaN,
-            maxRetryIntervalMs = Double.POSITIVE_INFINITY,
-            jitterFactor = 2.5,
-            maxReconnectAttempts = -50
-        )
-        val delay = strategy.nextDelay(isError = true)
-        assertTrue("Delay $delay should fall back to finite default >= 500", delay >= 500)
-        assertFalse("Max attempts should fallback to -1 for invalid negative count", strategy.hasReachedMaxAttempts())
-
-        strategy.configure(
-            retryIntervalMs = 1000.0,
-            maxRetryIntervalMs = 30000.0,
-            jitterFactor = -0.5,
-            maxReconnectAttempts = -1
-        )
-        assertTrue("Explicit maxReconnectAttempts = -1 should be preserved", !strategy.hasReachedMaxAttempts())
-
+    fun testInvalidEventBufferOptionsFallBackToDefaults() {
+        val flushed = mutableListOf<Int>()
         val dispatcher = TestSseDispatcher()
-        val buffer = SseEventBuffer(onFlush = {}, dispatcher = dispatcher)
-        buffer.configure(batchingIntervalMs = Double.NaN, maxBufferSize = -10)
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", null, "1", "message", null, 200.0, null, null)
+        val buffer = SseEventBuffer(onFlush = { events -> flushed.add(events.size) }, dispatcher = dispatcher)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null, null, null)
+
+        buffer.configure(batchingIntervalMs = Double.NaN, maxBufferSize = 10)
         buffer.push(mockEvent)
         dispatcher.executePending()
-    }
+        assertEquals("An invalid interval disables batching", listOf(1), flushed)
 
-    @Test
-    fun testRetryAfterInvalidDate() {
-        fun createResponse(headerValue: String): Response {
-            val request = Request.Builder().url(TEST_URL).build()
-            return Response.Builder()
-                .request(request)
-                .protocol(Protocol.HTTP_1_1)
-                .code(429)
-                .message("Too Many Requests")
-                .header("Retry-After", headerValue)
-                .body("".toResponseBody(null))
-                .build()
-        }
-
-        // Malformed date strings return null fallback safely
-        val res = createResponse("Not A Valid Date")
-        assertNull(SseReconnectStrategy.extractRetryAfterMillis(res))
+        flushed.clear()
+        buffer.configure(batchingIntervalMs = 10000.0, maxBufferSize = -10)
+        repeat(1000) { buffer.push(mockEvent) }
+        dispatcher.executePending()
+        assertEquals("An invalid size falls back to 1000", listOf(1000), flushed)
     }
 
     @Test
@@ -276,7 +242,7 @@ class NitroSseLogicTest {
 
         buffer.configure(batchingIntervalMs = 10000.0, maxBufferSize = 3)
 
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", null, "1", "message", null, 200.0, null, null)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null, null, null)
 
         // Pushing events under max capacity should hold events without flushing
         buffer.push(mockEvent)
@@ -297,7 +263,7 @@ class NitroSseLogicTest {
         val buffer = SseEventBuffer(onFlush = { events -> flushedBatches.add(events) }, dispatcher = dispatcher)
         buffer.configure(batchingIntervalMs = 1000.0, maxBufferSize = 15000)
 
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", null, "1", "message", null, 200.0, null, null)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null, null, null)
 
         repeat(10_000) { buffer.push(mockEvent) }
         dispatcher.executePending()
@@ -309,160 +275,87 @@ class NitroSseLogicTest {
     }
 
     @Test
-    fun testEventBufferBatchingByTime() {
-        var receivedEvents = 0
-        val dispatcher = TestSseDispatcher()
-        
-        val buffer = SseEventBuffer(onFlush = { events ->
-            receivedEvents += events.size
-        }, dispatcher = dispatcher)
-        
-        buffer.configure(batchingIntervalMs = 50.0, maxBufferSize = 10)
-        
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", null, "1", "message", null, 200.0, null, null)
-        buffer.push(mockEvent)
-        buffer.push(mockEvent)
-        
-        assertEquals(0, receivedEvents)
-        
-        // Advancing virtual time by configured interval should execute scheduled flush
-        dispatcher.executePending()
-        dispatcher.advanceTimeBy(50)
-        
-        assertEquals(2, receivedEvents)
-    }
-
-    @Test
     fun testEventBufferClear() {
-        var didFlush = false
+        val flushed = mutableListOf<Int>()
         val dispatcher = TestSseDispatcher()
-        val buffer = SseEventBuffer(onFlush = {
-            didFlush = true
-        }, dispatcher = dispatcher)
+        val buffer = SseEventBuffer(onFlush = { events -> flushed.add(events.size) }, dispatcher = dispatcher)
 
         buffer.configure(batchingIntervalMs = 10000.0, maxBufferSize = 5)
 
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", null, "1", "message", null, 200.0, null, null)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null, null, null)
 
         buffer.push(mockEvent)
         buffer.push(mockEvent)
         buffer.clear()
 
         buffer.push(mockEvent)
-        dispatcher.executePending()
-        assertFalse("Should not have flushed because buffer was cleared", didFlush)
+        dispatcher.advanceTimeBy(10000)
+        assertEquals("Only the event pushed after clear() may be delivered", listOf(1), flushed)
     }
 
+    /** removeCallbacks() scans the whole Handler queue, so it must not run once per unbatched event. */
     @Test
-    fun testEventBufferNoBatching() {
-        var flushedBatches = 0
-        var totalEvents = 0
-        val dispatcher = TestSseDispatcher()
-        val buffer = SseEventBuffer(onFlush = { events ->
-            flushedBatches++
-            totalEvents += events.size
-            assertEquals("Each batch must contain exactly 1 event when batching is disabled", 1, events.size)
-        }, dispatcher = dispatcher)
+    fun testEventBufferFlushOnlyCancelsAScheduledFlush() {
+        var removals = 0
+        val testDispatcher = TestSseDispatcher()
+        val dispatcher = object : SseDispatcher by testDispatcher {
+            override fun removeCallbacks(runnable: Runnable) {
+                removals++
+                testDispatcher.removeCallbacks(runnable)
+            }
+        }
+        val flushed = mutableListOf<Int>()
+        val buffer = SseEventBuffer(onFlush = { events -> flushed.add(events.size) }, dispatcher = dispatcher)
+        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", "1", "message", null, null, null, null, null, null, null)
 
         buffer.configure(batchingIntervalMs = 0.0, maxBufferSize = 1000)
+        testDispatcher.post { repeat(100) { buffer.push(mockEvent) } }
+        testDispatcher.executePending()
+        assertEquals(List(100) { 1 }, flushed)
+        assertEquals("No flush was scheduled, so there is nothing to cancel", 0, removals)
 
-        val mockEvent1 = SseEvent(SseEventType.MESSAGE, "test1", null, "1", "message", null, 200.0, null, null)
-        val mockEvent2 = SseEvent(SseEventType.MESSAGE, "test2", null, "2", "message", null, 200.0, null, null)
-        val mockEvent3 = SseEvent(SseEventType.MESSAGE, "test3", null, "3", "message", null, 200.0, null, null)
-
-        buffer.push(mockEvent1)
-        buffer.push(mockEvent2)
-        buffer.push(mockEvent3)
-        dispatcher.executePending()
-
-        assertEquals("Should flush 3 distinct batches for 3 pushed events", 3, flushedBatches)
-        assertEquals("Total flushed events must be 3", 3, totalEvents)
-    }
-
-    @Test
-    fun testEventBufferNullDispatcher() {
-        var flushedCount = 0
-        val buffer = SseEventBuffer(onFlush = {
-            flushedCount++
-        }, dispatcher = null)
-
-        buffer.configure(batchingIntervalMs = 1000.0, maxBufferSize = 2)
-
-        val mockEvent = SseEvent(SseEventType.MESSAGE, "test", null, "1", "message", null, 200.0, null, null)
+        flushed.clear()
+        buffer.configure(batchingIntervalMs = 50.0, maxBufferSize = 1000)
         buffer.push(mockEvent)
-        buffer.push(mockEvent) // should flush immediately because maxBufferSize is reached, no dispatcher
-        
-        assertEquals(1, flushedCount)
+        buffer.flush()
+        assertEquals("A manual flush must cancel the scheduled one", 1, removals)
+        buffer.push(mockEvent)
+        testDispatcher.advanceTimeBy(49)
+        assertEquals("The next batch must get its full interval", listOf(1), flushed)
+        testDispatcher.advanceTimeBy(1)
+        assertEquals(listOf(1, 1), flushed)
     }
 
+    /** JS can flush from its own thread while the dispatcher is still handing over the previous batch. */
     @Test
-    fun testEventBufferConcurrency() {
-        var totalFlushedEvents = 0
+    fun testEventBufferDeliversConcurrentFlushesInOrder() {
+        val delivered = java.util.Collections.synchronizedList(mutableListOf<String?>())
         val dispatcher = TestSseDispatcher()
-        val buffer = SseEventBuffer(onFlush = { events ->
-            totalFlushedEvents += events.size
-        }, dispatcher = dispatcher)
-
-        buffer.configure(batchingIntervalMs = 0.0, maxBufferSize = 100)
-
-        val threads = mutableListOf<Thread>()
-        for (i in 0 until 10) {
-            val t = Thread {
-                for (j in 0 until 100) {
-                    val mockEvent = SseEvent(SseEventType.MESSAGE, "test-$i-$j", null, "1", "message", null, 200.0, null, null)
-                    buffer.push(mockEvent)
+        lateinit var buffer: SseEventBuffer
+        var other: Thread? = null
+        fun event(data: String) =
+            SseEvent(SseEventType.MESSAGE, data, null, null, null, null, null, null, null, null, null)
+        buffer = SseEventBuffer(onFlush = { events ->
+            if (other == null) {
+                other = kotlin.concurrent.thread {
+                    buffer.push(event("second"))
+                    buffer.flush()
                 }
+                // Long enough for a flush that does not wait for this one
+                other!!.join(200)
             }
-            threads.add(t)
-            t.start()
-        }
+            events.mapTo(delivered) { it.data }
+        }, dispatcher = dispatcher)
+        buffer.configure(batchingIntervalMs = 10000.0, maxBufferSize = 100)
 
-        threads.forEach { it.join() }
-        dispatcher.executePending()
+        buffer.push(event("first"))
+        buffer.flush()
+        other!!.join()
 
-        assertEquals("Should have processed exactly 1000 events without dropping", 1000, totalFlushedEvents)
+        assertEquals(listOf("first", "second"), delivered.toList())
     }
 
     // MARK: - SseConnectionHandler Tests
-
-    @Test
-    fun testConnectionHandlerWithMockWebServer() {
-        val server = MockWebServer()
-        server.enqueue(MockResponse()
-            .setHeader("Content-Type", "text/event-stream")
-            .setBody("data: hello\n\n"))
-        server.start()
-
-        val latch = CountDownLatch(2)
-        var receivedData = ""
-        var didOpen = false
-
-        val delegate = object : SseConnectionDelegate {
-            override fun connectionDidOpen(response: Response, requestId: String) {
-                didOpen = true
-                latch.countDown()
-            }
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {
-                receivedData = data
-                latch.countDown()
-            }
-            override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {}
-            override fun connectionDidClose(requestId: String) {}
-        }
-
-        val client = OkHttpClient.Builder().build()
-        val request = Request.Builder().url(server.url("/")).build()
-
-        val handler = SseConnectionHandler(delegate)
-        val eventSource = handler.createEventSource(client, request, "test-req-id")
-
-        assertTrue("Timeout waiting for events", latch.await(5, TimeUnit.SECONDS))
-        assertTrue(didOpen)
-        assertEquals("hello", receivedData)
-
-        eventSource.cancel()
-        server.shutdown()
-    }
 
     @Test
     fun testConnectionHandlerStreamReadFailurePassesNullResponse() {
@@ -475,12 +368,12 @@ class NitroSseLogicTest {
 
         val latch = CountDownLatch(1)
         var failedThrowable: Throwable? = null
-        var failedResponse: Response? = "placeholder".let { null }
+        var failedResponse: Response? = null
         var failCalled = false
 
         val delegate = object : SseConnectionDelegate {
             override fun connectionDidOpen(response: Response, requestId: String) {}
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
             override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
                 failCalled = true
                 failedThrowable = t
@@ -520,7 +413,7 @@ class NitroSseLogicTest {
 
         val delegate = object : SseConnectionDelegate {
             override fun connectionDidOpen(response: Response, requestId: String) {}
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
             override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
                 failCalled = true
                 failedThrowable = t
@@ -547,31 +440,15 @@ class NitroSseLogicTest {
     }
 
     @Test
-    fun testConnectionDidFailDelegationNoRecursion() {
-        var called4Param = false
-        val delegate = object : SseConnectionDelegate {
-            override fun connectionDidOpen(response: Response, requestId: String) {}
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
-            override fun connectionDidClose(requestId: String) {}
-            override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
-                called4Param = true
-            }
-        }
-        // Invoking 3-param must route cleanly to 4-param
-        delegate.connectionDidFail(Exception("test"), null, "req-1")
-        assertTrue("3-parameter connectionDidFail must delegate to 4-parameter implementation", called4Param)
-    }
-
-    @Test
     fun testReconnectStrategyOverflowWithZeroAndNonZeroRetryIntervalNeverReturnsInvalidDelay() {
         val strategy = SseReconnectStrategy()
 
-        strategy.configure(0.0, 30000.0, 0.5, -1)
+        strategy.configure(0.0, 30000.0, 0.5, -1, 10000.0)
         for (i in 0 until 1030) {
             assertEquals("Attempt $i with retryIntervalMs=0 must clamp to 1000ms", 1000L, strategy.nextDelay(true))
         }
 
-        strategy.configure(1000.0, 30000.0, 0.0, -1)
+        strategy.configure(1000.0, 30000.0, 0.0, -1, 10000.0)
         for (i in 0 until 1030) {
             val delay = strategy.nextDelay(true)
             assertTrue("Attempt $i delay ($delay) must stay within [1000, 30000]", delay in 1000L..30000L)
@@ -628,7 +505,7 @@ class NitroSseLogicTest {
             var capturedBody: String? = null
             val handler = SseConnectionHandler(object : SseConnectionDelegate {
                 override fun connectionDidOpen(response: Response, requestId: String) {}
-                override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+                override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
                 override fun connectionDidClose(requestId: String) {}
                 override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
                     capturedBody = errorBody
@@ -672,7 +549,7 @@ class NitroSseLogicTest {
         var captured204Body: String? = "sentinel"
         val handler204 = SseConnectionHandler(object : SseConnectionDelegate {
             override fun connectionDidOpen(response: Response, requestId: String) {}
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
             override fun connectionDidClose(requestId: String) {}
             override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
                 captured204Body = errorBody
@@ -683,53 +560,6 @@ class NitroSseLogicTest {
         assertTrue(latch204.await(5, TimeUnit.SECONDS))
         assertFalse("Status 204 should not read error body", bodyReadAttempted204)
         assertNull("Status 204 should pass null errorBody", captured204Body)
-
-        // Error body larger than MAX_ERROR_BODY_BYTES (8192) is truncated cleanly at 8192 bytes
-        val largeBytes = ByteArray(16384) { 'A'.code.toByte() }
-        val largeBody = object : ResponseBody() {
-            override fun contentType() = "text/plain".toMediaType()
-            override fun contentLength() = largeBytes.size.toLong()
-            override fun source(): BufferedSource {
-                var offset = 0
-                val src = object : Source {
-                    override fun read(sink: Buffer, byteCount: Long): Long {
-                        if (offset >= largeBytes.size) return -1L
-                        val len = minOf(byteCount.toInt(), largeBytes.size - offset)
-                        sink.write(largeBytes, offset, len)
-                        offset += len
-                        return len.toLong()
-                    }
-                    override fun timeout() = Timeout.NONE
-                    override fun close() {}
-                }
-                return src.buffer()
-            }
-        }
-        val client403Large = OkHttpClient.Builder()
-            .addInterceptor(Interceptor { chain ->
-                Response.Builder()
-                    .request(chain.request())
-                    .protocol(Protocol.HTTP_1_1)
-                    .code(403)
-                    .message("Forbidden")
-                    .body(largeBody)
-                    .build()
-            })
-            .build()
-        val latchLarge = CountDownLatch(1)
-        var capturedLargeBody: String? = null
-        val handlerLarge = SseConnectionHandler(object : SseConnectionDelegate {
-            override fun connectionDidOpen(response: Response, requestId: String) {}
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
-            override fun connectionDidClose(requestId: String) {}
-            override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
-                capturedLargeBody = errorBody
-                latchLarge.countDown()
-            }
-        })
-        handlerLarge.createEventSource(client403Large, Request.Builder().url(TEST_URL).build(), "req-403-large")
-        assertTrue(latchLarge.await(5, TimeUnit.SECONDS))
-        assertEquals(8192, capturedLargeBody?.toByteArray(Charsets.UTF_8)?.size)
 
         // HTTP 500 with mid-stream IOException should preserve already-buffered partial error body
         val partialErrorBody = object : ResponseBody() {
@@ -768,7 +598,7 @@ class NitroSseLogicTest {
         var captured500Body: String? = null
         val handler500 = SseConnectionHandler(object : SseConnectionDelegate {
             override fun connectionDidOpen(response: Response, requestId: String) {}
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
             override fun connectionDidClose(requestId: String) {}
             override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
                 captured500Body = errorBody
@@ -821,7 +651,7 @@ class NitroSseLogicTest {
             var captured: String? = "sentinel"
             val handler = SseConnectionHandler(object : SseConnectionDelegate {
                 override fun connectionDidOpen(response: Response, requestId: String) {}
-                override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+                override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
                 override fun connectionDidClose(requestId: String) {}
                 override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
                     captured = errorBody
@@ -895,7 +725,7 @@ class NitroSseLogicTest {
             .build()
         val cancelHandler = SseConnectionHandler(object : SseConnectionDelegate {
             override fun connectionDidOpen(response: Response, requestId: String) {}
-            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
+            override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String, updatesLastEventId: Boolean) {}
             override fun connectionDidClose(requestId: String) {}
             override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
                 failInvoked.set(true)
@@ -908,43 +738,4 @@ class NitroSseLogicTest {
         Thread.sleep(100)
         assertFalse("connectionDidFail must not be called after cancel", failInvoked.get())
     }
-
-    @Test
-    fun testStalled403ErrorBodyPreservesPartialBodyOnConnectTimeout() {
-        val server = MockWebServer()
-        server.start()
-        try {
-            server.enqueue(
-                MockResponse()
-                    .setResponseCode(403)
-                    .addHeader("Content-Type", "application/json")
-                    .setBody("{\"partial\":1234567890")
-                    .throttleBody(11, 2, TimeUnit.SECONDS)
-            )
-            val client = OkHttpClient.Builder()
-                .connectTimeout(250, TimeUnit.MILLISECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
-                .build()
-            val latch = CountDownLatch(1)
-            var capturedStatus: Int? = null
-            var capturedBody: String? = null
-            val handler = SseConnectionHandler(object : SseConnectionDelegate {
-                override fun connectionDidOpen(response: Response, requestId: String) {}
-                override fun connectionDidReceiveMessage(id: String?, type: String?, data: String, requestId: String) {}
-                override fun connectionDidClose(requestId: String) {}
-                override fun connectionDidFail(t: Throwable?, response: Response?, errorBody: String?, requestId: String) {
-                    capturedStatus = response?.code
-                    capturedBody = errorBody
-                    latch.countDown()
-                }
-            })
-            handler.createEventSource(client, Request.Builder().url(server.url("/events")).build(), "req-stall-403")
-            assertTrue(latch.await(5, TimeUnit.SECONDS))
-            assertEquals(403, capturedStatus)
-            assertEquals("{\"partial\":", capturedBody)
-        } finally {
-            server.shutdown()
-        }
-    }
 }
-

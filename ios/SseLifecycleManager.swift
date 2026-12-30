@@ -16,7 +16,7 @@ class SseLifecycleManager {
 
 #if os(iOS)
     private var backgroundTaskIdentifier: UIBackgroundTaskIdentifier = .invalid
-    private var isBackgroundTaskActive: Bool = false
+    private(set) var isBackgroundTaskActive: Bool = false
 #endif
 
     init(
@@ -74,14 +74,15 @@ class SseLifecycleManager {
         isBackgroundTaskActive = true
 
         DispatchQueue.main.async { [weak self] in
+            // Without the manager, nothing would end the task, and iOS kills an app that never ends one.
+            guard let dispatcher = self?.dispatcher else { return }
             let taskId = UIApplication.shared.beginBackgroundTask(withName: "NitroSse-KeepAlive") {
                 self?.dispatcher.async {
                     expirationHandler()
                 }
             }
-            self?.dispatcher.async {
-                guard let self = self else { return }
-                if self.isBackgroundTaskActive {
+            dispatcher.async { [weak self] in
+                if let self = self, self.isBackgroundTaskActive {
                     if self.backgroundTaskIdentifier != .invalid {
                         let oldTaskId = self.backgroundTaskIdentifier
                         DispatchQueue.main.async {

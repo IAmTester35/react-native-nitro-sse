@@ -4,7 +4,7 @@ import Foundation
 protocol SseConnectionDelegate: AnyObject {
     func connectionDidOpen(response: HTTPURLResponse, attemptVersion: Int)
     func connectionDidClose(attemptVersion: Int)
-    func connectionDidReceiveMessage(eventType: String, data: String, lastEventId: String, attemptVersion: Int)
+    func connectionDidReceiveMessage(eventType: String?, data: String, lastEventId: String?, attemptVersion: Int)
     func connectionDidReceiveComment(_ comment: String, attemptVersion: Int)
     func connectionDidReceiveRetry(retryMs: Int64, attemptVersion: Int)
     func connectionDidFail(error: Error, response: HTTPURLResponse?, errorBody: String?, attemptVersion: Int)
@@ -16,38 +16,21 @@ protocol SseConnectionDelegate: AnyObject {
     )
     func connectionDidParseLines(count: Int, attemptVersion: Int)
     func connectionDidEncounterParseError(attemptVersion: Int)
-}
-
-extension SseConnectionDelegate {
-    func connectionDidFail(error: Error, attemptVersion: Int) {
-        connectionDidFail(error: error, response: nil, errorBody: nil, attemptVersion: attemptVersion)
-    }
-
-    func connectionDidFail(error: Error, response: HTTPURLResponse?, attemptVersion: Int) {
-        connectionDidFail(error: error, response: response, errorBody: nil, attemptVersion: attemptVersion)
-    }
-
-    func connectionDidReceiveRetry(retryMs: Int64, attemptVersion: Int) {}
-
-    func connectionDidUpdateLastEventId(id: String?, attemptVersion: Int) {}
-
-    func connectionDidReceiveDataChunk(
-        rawWireBytes: Int64,
-        decompressedBytes: Int64?,
-        attemptVersion: Int
-    ) {}
-
-    func connectionDidParseLines(count: Int, attemptVersion: Int) {}
-
-    func connectionDidEncounterParseError(attemptVersion: Int) {}
+    /// Asked after each data chunk; `true` stops reading until `SseEventSource.resumeReading()`.
+    func connectionShouldPauseReading(attemptVersion: Int) -> Bool
 }
 
 /// Maximum bytes to read from HTTP error responses to prevent Out-Of-Memory errors.
 private let maxErrorBodyBytes: Int = 8192
 
+/// Received bytes that may wait for the parser before the connection stops reading.
+private let maxUnparsedBytes: Int = 1024 * 1024
+
 /// Protocol representing an active SSE connection that can be cancelled.
 protocol SseEventSource: AnyObject {
     func stop()
+    /// Continues a connection that `connectionShouldPauseReading` paused. Call on the dispatcher.
+    func resumeReading()
 }
 
 // MARK: - RealSseEventSource
@@ -66,6 +49,24 @@ internal class RealSseEventSource: NSObject, SseEventSource {
     private var isFinished: Bool = false
     private var isTerminalDispatched: Bool = false
     private var isCancelled: Bool = false
+    /// Suspended while reading is paused. URLSession then stops reading the socket, which `task.suspend()` does not
+    /// do: it keeps receiving a response that is already streaming. Its read timeout keeps counting, so a pause that
+    /// outlasts it ends in a reconnect.
+    private let delegateQueue = OperationQueue()
+
+    /// What decides whether `delegateQueue` is suspended; change it only through `updateReading`.
+    private struct ReadingState {
+        var unparsedBytes = 0
+        var isPausedForJs = false
+        /// A session releases its delegate from the delegate queue, so the queue must run after the transport ended.
+        var isTransportEnded = false
+
+        var shouldPause: Bool {
+            return !isTransportEnded && (isPausedForJs || unparsedBytes >= maxUnparsedBytes)
+        }
+    }
+    private var readingState = ReadingState()
+    private let readingLock = NSLock()
     private var lastResponse: HTTPURLResponse?
     private var isGzip: Bool = false
     private var decompressedBytesReceived: Int64 = 0
@@ -93,11 +94,10 @@ internal class RealSseEventSource: NSObject, SseEventSource {
         sessionConfig: URLSessionConfiguration,
         connectionTimeout: TimeInterval
     ) {
-        let queue = OperationQueue()
-        queue.maxConcurrentOperationCount = 1
-        queue.name = "com.margelo.nitro.sse.urlsession"
+        delegateQueue.maxConcurrentOperationCount = 1
+        delegateQueue.name = "com.margelo.nitro.sse.urlsession"
 
-        let session = URLSession(configuration: sessionConfig, delegate: self, delegateQueue: queue)
+        let session = URLSession(configuration: sessionConfig, delegate: self, delegateQueue: delegateQueue)
         self.session = session
 
         let task = session.dataTask(with: request)
@@ -118,6 +118,21 @@ internal class RealSseEventSource: NSObject, SseEventSource {
         }
     }
 
+    func resumeReading() {
+        dispatcher.assertOnQueue()
+        updateReading { $0.isPausedForJs = false }
+    }
+
+    /// Called from the delegate queue and the dispatcher, hence the lock.
+    private func updateReading(_ change: (inout ReadingState) -> Void) {
+        readingLock.withLock {
+            change(&readingState)
+            if delegateQueue.isSuspended != readingState.shouldPause {
+                delegateQueue.isSuspended = readingState.shouldPause
+            }
+        }
+    }
+
     private static func decodeErrorBody(_ data: Data) -> String? {
         guard !data.isEmpty else { return nil }
         // WHATWG SSE Section 9.2.2: invalid UTF-8 bytes must be replaced with U+FFFD, not dropped.
@@ -131,6 +146,7 @@ internal class RealSseEventSource: NSObject, SseEventSource {
 
     private func cleanupTransport() {
         dispatcher.assertOnQueue()
+        updateReading { $0.isTransportEnded = true }
         task?.cancel()
         session?.invalidateAndCancel()
         task = nil
@@ -145,7 +161,7 @@ internal class RealSseEventSource: NSObject, SseEventSource {
             if self.isCollectingErrorBody, let resp = self.pendingErrorResponse {
                 self.isCollectingErrorBody = false
                 let error = NSError(
-                    domain: "NitroSse",
+                    domain: nitroSseErrorDomain,
                     code: resp.statusCode,
                     userInfo: [NSLocalizedDescriptionKey: "HTTP \(resp.statusCode)"]
                 )
@@ -191,7 +207,7 @@ extension RealSseEventSource: URLSessionDataDelegate {
         // WHATWG EventSource Section 7: HTTP 204 No Content explicitly fails connection and halts reconnection
         if statusCode == 204 {
             let error = NSError(
-                domain: "NitroSse",
+                domain: nitroSseErrorDomain,
                 code: 204,
                 userInfo: [NSLocalizedDescriptionKey: "HTTP 204 No Content"]
             )
@@ -202,7 +218,7 @@ extension RealSseEventSource: URLSessionDataDelegate {
 
         if statusCode < 400 || httpResponse.expectedContentLength == 0 {
             let error = NSError(
-                domain: "NitroSse",
+                domain: nitroSseErrorDomain,
                 code: statusCode,
                 userInfo: [NSLocalizedDescriptionKey: "HTTP \(statusCode)"]
             )
@@ -231,11 +247,10 @@ extension RealSseEventSource: URLSessionDataDelegate {
         }
 
         // Validate Content-Type: exact MIME type before parameters must match text/event-stream
-        let contentType = httpResponse.value(forHTTPHeaderField: "Content-Type") ??
-            (httpResponse.allHeaderFields["Content-Type"] as? String) ?? ""
+        let contentType = httpResponse.value(forHTTPHeaderField: "Content-Type") ?? ""
         guard SseFailureClassifier.isEventStreamMimeType(contentType) else {
             let error = NSError(
-                domain: "NitroSse",
+                domain: nitroSseErrorDomain,
                 code: -2001,
                 userInfo: [
                     NSLocalizedDescriptionKey:
@@ -247,8 +262,7 @@ extension RealSseEventSource: URLSessionDataDelegate {
             return
         }
 
-        let contentEncoding = httpResponse.value(forHTTPHeaderField: "Content-Encoding") ??
-            (httpResponse.allHeaderFields["Content-Encoding"] as? String) ?? ""
+        let contentEncoding = httpResponse.value(forHTTPHeaderField: "Content-Encoding") ?? ""
         if contentEncoding.lowercased().contains("gzip") {
             self.isGzip = true
         }
@@ -272,7 +286,7 @@ extension RealSseEventSource: URLSessionDataDelegate {
 
             guard let httpResponse = response as? HTTPURLResponse else {
                 let error = NSError(
-                    domain: "NitroSse",
+                    domain: nitroSseErrorDomain,
                     code: -1,
                     userInfo: [NSLocalizedDescriptionKey: "Invalid non-HTTP response"]
                 )
@@ -286,8 +300,11 @@ extension RealSseEventSource: URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        updateReading { $0.unparsedBytes += data.count }
         dispatcher.async { [weak self] in
-            guard let self = self, !self.isCancelled, !self.isTerminalDispatched else { return }
+            guard let self = self else { return }
+            defer { self.updateReading { $0.unparsedBytes -= data.count } }
+            guard !self.isCancelled, !self.isTerminalDispatched else { return }
             if self.isCollectingErrorBody {
                 let remaining = maxErrorBodyBytes - self.errorBodyData.count
                 self.errorBodyData.append(data.prefix(remaining))
@@ -296,7 +313,7 @@ extension RealSseEventSource: URLSessionDataDelegate {
                     let resp = self.pendingErrorResponse
                     let statusCode = resp?.statusCode ?? 500
                     let error = NSError(
-                        domain: "NitroSse",
+                        domain: nitroSseErrorDomain,
                         code: statusCode,
                         userInfo: [NSLocalizedDescriptionKey: "HTTP \(statusCode)"]
                     )
@@ -320,6 +337,9 @@ extension RealSseEventSource: URLSessionDataDelegate {
                 attemptVersion: self.attemptVersion
             )
             self.parser.feed(data: data)
+            if self.delegate?.connectionShouldPauseReading(attemptVersion: self.attemptVersion) == true {
+                self.updateReading { $0.isPausedForJs = true }
+            }
         }
     }
 
@@ -333,7 +353,7 @@ extension RealSseEventSource: URLSessionDataDelegate {
                 let resp = self.pendingErrorResponse
                 let statusCode = resp?.statusCode ?? 500
                 let finalError = error ?? NSError(
-                    domain: "NitroSse",
+                    domain: nitroSseErrorDomain,
                     code: statusCode,
                     userInfo: [NSLocalizedDescriptionKey: "HTTP \(statusCode)"]
                 )
@@ -368,9 +388,9 @@ extension RealSseEventSource: SseEventParserDelegate {
         dispatcher.assertOnQueue()
         guard !isCancelled, !isTerminalDispatched else { return }
         delegate?.connectionDidReceiveMessage(
-            eventType: type ?? "message",
+            eventType: type,
             data: data,
-            lastEventId: id ?? "",
+            lastEventId: id,
             attemptVersion: attemptVersion
         )
     }
@@ -412,6 +432,13 @@ extension RealSseEventSource: SseEventParserDelegate {
 /// Factory creating native `RealSseEventSource` instances configured with custom timeouts, headers, and HTTP methods.
 enum SseConnectionHandler {
 
+    /// `text` as a header value that sends its UTF-8 bytes. URLSession sends each character as one byte and cuts the
+    /// value off at the first one above U+00FF, so the result has one character per byte.
+    /// React Native DevTools therefore shows non-ASCII values garbled. Only the display is wrong, not what is sent.
+    private static func utf8HeaderValue(_ text: String) -> String {
+        return String(String.UnicodeScalarView(text.utf8.map { Unicode.Scalar($0) }))
+    }
+
     /// Constructs a standardized and sanitized URLRequest for SSE streaming.
     static func createRequest(
         url: URL,
@@ -429,11 +456,11 @@ enum SseConnectionHandler {
         }
 
         for (key, value) in headers {
-            request.setValue(value, forHTTPHeaderField: key)
+            request.setValue(utf8HeaderValue(value), forHTTPHeaderField: key)
         }
 
         if let lastId = lastProcessedId, !lastId.isEmpty {
-            request.setValue(lastId, forHTTPHeaderField: "Last-Event-ID")
+            request.setValue(utf8HeaderValue(lastId), forHTTPHeaderField: "Last-Event-ID")
         }
 
         if request.value(forHTTPHeaderField: "Accept") == nil {
@@ -443,8 +470,13 @@ enum SseConnectionHandler {
             request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         }
 
-        if let body = config.body {
+        // URLSession refuses to send a GET request that has a body (NSURLErrorDataLengthExceedsMaximum).
+        if request.httpMethod == "POST", let body = config.body, !body.isEmpty {
             request.httpBody = body.data(using: .utf8)
+            // Without a type, URLSession declares the body as application/x-www-form-urlencoded.
+            if request.value(forHTTPHeaderField: "Content-Type") == nil {
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            }
         }
         return request
     }

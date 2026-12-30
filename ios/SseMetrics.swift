@@ -38,15 +38,6 @@ internal struct SseMetrics {
     private var lastErrorTime: Double?
     private var lastErrorCode: String?
 
-    mutating func resetSessionByteCounters() {
-        sessionRawBytesBase = 0
-        currentTaskRawBytes = 0
-        sessionDecompressedBytesBase = 0
-        currentTaskDecompressedBytes = 0
-        rawBytesReceived = 0
-        decompressedBytesReceived = nil
-    }
-
     mutating func recordConnectionAttemptStart(now: Double) {
         connectionAttempts += 1
         connectionAttemptStartTime = now
@@ -83,12 +74,17 @@ internal struct SseMetrics {
         disconnectReason = .parserError
     }
 
-    mutating func recordMessage(eventType: String, data: String, now: Double) {
+    mutating func recordMessage(eventType: String?, data: String, now: Double) {
         let encodedDataSize = Double(data.utf8.count)
         // WHATWG SSE accounting:
         // - `message` is the default event type and is often omitted on the wire, so don't count it.
         // - id byte accounting is handled when id: is encountered to avoid duplicate counting.
-        let eventTypeSize = (eventType.isEmpty || eventType == "message") ? 0.0 : Double(eventType.utf8.count)
+        let eventTypeSize: Double
+        if let eventType, !eventType.isEmpty, eventType != "message" {
+            eventTypeSize = Double(eventType.utf8.count)
+        } else {
+            eventTypeSize = 0.0
+        }
         totalBytesReceived += encodedDataSize + eventTypeSize
         totalEventsReceived += 1
         lastEventTime = now
@@ -135,6 +131,12 @@ internal struct SseMetrics {
             lastStatusCode = Double(statusCode)
         }
         self.disconnectReason = disconnectReason
+        lastErrorTime = now
+        lastErrorCode = errorCode
+    }
+
+    /// An error the client raised itself: no connection failed, so only the error fields change.
+    mutating func recordError(errorCode: String, now: Double) {
         lastErrorTime = now
         lastErrorCode = errorCode
     }

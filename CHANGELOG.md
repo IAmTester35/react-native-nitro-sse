@@ -1,5 +1,53 @@
 # Changelog
 
+## 4.0.0
+
+See `MIGRATION.md` for how to upgrade.
+
+### Breaking Changes
+
+- **Client**: Pass options to `createNitroSse(options)`. Removed `setup()` and `isConnected`.
+- **Headers**: `setHeaders()` replaces `updateHeaders()` and replaces all headers instead of merging.
+- **Hook `headers`**: Removing a header, or setting `headers` to `undefined`, no longer reconnects. The open stream keeps its old headers until the next connection. After a logout, call `stop()`, or `setHeaders({})` and then `restart()`.
+- **Named events**: Now go only to their own listeners, not to `message` / `onMessage`. Server events named `open`, `error`, `close`, `heartbeat`, or `state` go to `message` listeners (hook: `events[name]`).
+- **Event fields**: `SseEvent` is now a union on `type`. `statusCode` is only on `open` events and HTTP errors; use `reason` instead of `-1`. On iOS, unnamed events and missing IDs are now `undefined`.
+- **`autoParseJSON`**: `parsedData` can now be any JSON value and is `unknown` by default.
+- **Heartbeats**: Only sent when a `heartbeat` listener or `onHeartbeat` is set.
+- **States**: Removed `stale`. Retries now stay in `reconnecting`, which is sent for every scheduled retry.
+- **Backoff**: Now resets after a message or `minStableConnectionMs` (default `10000`), not on every open.
+- **Redirects (iOS/Android)**: Unfollowed 3xx responses now end in `failed`, matching Web.
+- **POST `Content-Type` (iOS)**: Now defaults to `application/json`, matching Android and Web.
+- **POST `Content-Type` (Android)**: No longer adds `; charset=utf-8`, and is not sent when there is no body, matching iOS and Web.
+- **Header encoding**: Header values with non-ASCII characters are now sent as UTF-8 on all platforms.
+- **Removed**: `mock`, `injectMockEvent()`, `NitroSseStateError`, and internal exports. `getStats()` now throws after `dispose()`.
+- **Requirements**: `react-native-nitro-modules >= 0.37.2` and Android API 24.
+
+### Features
+
+- **`reason`**: Tells why the stream is `reconnecting` or `failed`.
+- **Retry countdown**: Added `retryDelayMs` and `attempt`.
+- **`onBeforeRequest`**: Now receives `attempt` and `lastStatusCode`, so you can refresh a token after a `401`.
+- **`addEventListener()`**: Returns a function that removes the listener.
+- **Web**: Added the `credentials` option, SSR support, and `react-native-nitro-sse/web` for Jest.
+
+### Fixed
+
+- **Lost events (Android)**: `Last-Event-ID` no longer skips events that were not delivered before a reconnect.
+- **Connection state (Android)**: Fixed streams that got stuck or reconnected after `stop()` during network or app state changes. `failed` streams no longer restart by themselves. `state` events now always arrive in the right order.
+- **Offline (Android)**: Opening or returning to the app without a network now stays `paused`, matching iOS.
+- **Background (iOS)**: `restart()` in the background no longer ends the background time early.
+- **Crash (Android)**: Fixed a crash when a paused client was disposed while the app or network came back.
+- **Calls from listeners (Web/Android)**: `start()`, `restart()`, and `stop()` now work inside listeners.
+- **Thai and Hindi text (iOS)**: Fixed dropped events and extra spaces when streaming text.
+- **Event IDs**: IDs with non-ASCII characters no longer break reconnects.
+- **Headers**: Names are now case-insensitive on all platforms. Invalid headers on Web no longer retry forever.
+- **Timeouts**: Fixed `connectionTimeoutMs: 0`, and very long timeouts and `Retry-After` delays on Web.
+- **URL credentials (Web)**: URLs such as `https://user:pass@host` now end in `failed` instead of retrying forever. Use an `Authorization` header.
+- **Memory (iOS/Android)**: Reading now pauses when JS is busy, so waiting events no longer fill memory.
+- **Performance (Android)**: Large bursts of events are now delivered faster.
+- **Types**: Now work with `moduleResolution` `node16` and `nodenext`.
+- **Install**: Removed the `engines` limit. Web-only projects no longer need `react-native` or `react-native-nitro-modules`.
+
 ## 3.3.1
 
 ### Fixed

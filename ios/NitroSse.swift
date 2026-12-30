@@ -1,6 +1,5 @@
 import Foundation
 import NitroModules
-import Network
 
 /// NitroSse implements a high-performance SSE client for iOS using native Foundation URLSession.
 ///
@@ -26,7 +25,8 @@ class NitroSse: HybridNitroSseSpec {
         super.init()
     }
 
-    internal init(dispatcher: SseDispatcher, protocolClasses: [AnyClass]? = nil) {
+    /// For tests. `protocolClasses` has no default, so a test cannot reach the network by accident; `nil` allows it.
+    internal init(dispatcher: SseDispatcher, protocolClasses: [AnyClass]?) {
         self.dispatcher = dispatcher
         self.protocolClasses = protocolClasses
         super.init()
@@ -46,6 +46,11 @@ class NitroSse: HybridNitroSseSpec {
     private var requestId: String?
     internal var lastProcessedId: String?
     private var currentState: SseState = .idle
+    /// Reason carried by the last emitted `state` event, or nil once `restart()` made it obsolete; confined to the
+    /// dispatcher like `currentState`.
+    private var lastEmittedStateReason: SseEventReason?
+    /// Whether comments are forwarded to JS as `heartbeat` events; confined to the dispatcher.
+    private var heartbeatEventsEnabled: Bool = false
 
     private var consecutiveAuthErrors: Int = 0
     private static let defaultMaxAuthRetries: Int = 3
@@ -66,6 +71,7 @@ class NitroSse: HybridNitroSseSpec {
     // MARK: - Collaborators
 
     private let eventBuffer = SseEventBuffer()
+    private let deliveryGate = SseDeliveryGate()
     private let reconnectStrategy = SseReconnectStrategy()
     private var networkMonitor: SseNetworkMonitor?
     private var lifecycleManager: SseLifecycleManager?
@@ -84,6 +90,7 @@ class NitroSse: HybridNitroSseSpec {
             self.config = nil
             self.eventBuffer.clearCallback()
             self.eventBuffer.clear()
+            self.deliveryGate.reset()
             self.networkMonitor?.stop()
             self.networkMonitor = nil
             // Serialized on dispatcher to prevent race conditions with background execution
@@ -115,9 +122,7 @@ class NitroSse: HybridNitroSseSpec {
         dispatcher.async {
             self.config = config
             self.requestInterceptor = onBeforeRequest
-            self.metrics.resetSessionByteCounters()
-            // Each setup() starts a new session: seed from the config header (empty -> nil),
-            // never carry over the previous session's id.
+            // Resume from the Last-Event-ID header, if any (empty -> nil).
             let headerId = config.headers?.first {
                 $0.key.caseInsensitiveCompare("Last-Event-Id") == .orderedSame
             }?.value
@@ -127,17 +132,20 @@ class NitroSse: HybridNitroSseSpec {
                 batchingIntervalMs: config.batchingIntervalMs ?? 0,
                 maxBufferSize: config.maxBufferSize ?? 1000,
                 dispatcher: self.dispatcher,
-                onFlush: onEvent
+                onFlush: { [deliveryGate = self.deliveryGate] events in
+                    deliveryGate.batchSent(events)
+                    onEvent(events)
+                }
             )
 
             self.reconnectStrategy.configure(
                 retryIntervalMs: config.retryIntervalMs,
                 maxRetryIntervalMs: config.maxRetryIntervalMs,
                 jitterFactor: config.jitterFactor,
-                maxReconnectAttempts: config.maxReconnectAttempts
+                maxReconnectAttempts: config.maxReconnectAttempts,
+                minStableConnectionMs: config.minStableConnectionMs
             )
 
-            self.lifecycleManager?.stopObserving()
             let manager = SseLifecycleManager(
                 dispatcher: self.dispatcher,
                 onBackground: { [weak self] in self?.handleAppDidEnterBackground() },
@@ -148,8 +156,6 @@ class NitroSse: HybridNitroSseSpec {
 
             if config.monitorNetwork != false {
                 self.startNetworkMonitoring()
-            } else {
-                self.stopNetworkMonitoring()
             }
         }
     }
@@ -157,19 +163,31 @@ class NitroSse: HybridNitroSseSpec {
     /// Sets the Last-Event-ID header to resume streaming from a specific event boundary.
     func setLastProcessedId(id: String) {
         dispatcher.async {
-            self.lastProcessedId = id
+            self.lastProcessedId = id.isEmpty ? nil : id
         }
     }
 
-    /// Updates active HTTP headers for subsequent request attempts (e.g. updating authorization tokens).
-    func updateHeaders(headers: [String: String]) throws {
+    /// Replaces the static request headers; applies from the next connection attempt (including
+    /// automatic reconnects and an attempt whose `onBeforeRequest` is still pending).
+    func setHeaders(headers: [String: String]) throws {
         dispatcher.async {
             guard let config = self.config else { return }
-            var merged = config.headers ?? [:]
-            for (key, value) in headers {
-                merged[key] = value
-            }
-            self.config = config.copyWith(headers: merged)
+            self.config = config.copyWith(headers: headers)
+        }
+    }
+
+    /// Turns forwarding of `heartbeat` events (SSE `:` comments) to JS on or off.
+    func setHeartbeatEventsEnabled(enabled: Bool) {
+        dispatcher.async {
+            self.heartbeatEventsEnabled = enabled
+        }
+    }
+
+    /// Called on the JS thread after it has processed one `onEvent` batch.
+    func acknowledgeBatch() {
+        guard deliveryGate.batchDelivered() else { return }
+        dispatcher.async {
+            self.eventSource?.resumeReading()
         }
     }
 
@@ -244,8 +262,10 @@ class NitroSse: HybridNitroSseSpec {
     func restart() {
         let task = {
             guard self.config != nil else { return }
-            self.stopInternal(emitClosed: false)
+            // In the background, iOS suspends the app without the task, and with it the new connection.
+            self.stopInternal(emitClosed: false, keepsBackgroundTask: true)
             self.isRunning = true
+            self.isReconnecting = true
             // An explicit restart grants a fresh retry budget (auth counter + backoff), matching start() and Web.
             self.startConnectionAttempt(state: .reconnecting, resetRetryState: true)
         }
@@ -253,13 +273,6 @@ class NitroSse: HybridNitroSseSpec {
             task()
         } else {
             dispatcher.async(task)
-        }
-    }
-
-    /// Indicates whether the client is currently running or reconnecting.
-    func isConnected() -> Bool {
-        return dispatcher.sync {
-            return isRunning
         }
     }
 }
@@ -271,19 +284,11 @@ extension NitroSse {
         dispatcher.assertOnQueue()
         guard networkMonitor == nil else { return }
 
-        let monitor = SseNetworkMonitor(dispatcher: dispatcher) { [weak self] isSatisfied, interfaceChanged, _ in
+        let monitor = SseNetworkMonitor(dispatcher: dispatcher) { [weak self] isSatisfied, interfaceChanged in
             self?.handleNetworkChange(isSatisfied: isSatisfied, interfaceChanged: interfaceChanged)
         }
         self.networkMonitor = monitor
         monitor.start()
-    }
-
-    private func stopNetworkMonitoring() {
-        dispatcher.assertOnQueue()
-        networkChangeDebounceCancellable?.cancel()
-        networkChangeDebounceCancellable = nil
-        networkMonitor?.stop()
-        networkMonitor = nil
     }
 
     internal func handleNetworkChange(isSatisfied: Bool, interfaceChanged: Bool) {
@@ -357,27 +362,38 @@ extension NitroSse {
 // MARK: - Connection & Stop / Reconnect
 
 extension NitroSse {
-    private func updateState(_ newState: SseState) {
+    /// Emits a `state` event when the state changes. `reconnecting` is repeated for every scheduled retry, which
+    /// passes its `retryDelay` in seconds (automatic attempts do not report `connecting` in between), and when
+    /// `restart()` replaces one: its reason is then gone.
+    private func updateState(
+        _ newState: SseState,
+        reason: SseEventReason? = nil,
+        retryDelay: TimeInterval? = nil
+    ) {
         dispatcher.assertOnQueue()
-        if self.currentState != newState {
-            self.currentState = newState
-            self.eventBuffer.push(
-                SseEvent(
-                    type: .state,
-                    data: nil,
-                    parsedData: nil,
-                    id: nil,
-                    event: nil,
-                    message: nil,
-                    statusCode: nil,
-                    retry: nil,
-                    state: newState
-                )
+        let replacesRetry = newState == .reconnecting && self.lastEmittedStateReason != nil
+        guard self.currentState != newState || retryDelay != nil || replacesRetry else { return }
+
+        self.currentState = newState
+        self.lastEmittedStateReason = reason
+        self.eventBuffer.push(
+            SseEvent(
+                type: .state,
+                data: nil,
+                id: nil,
+                event: nil,
+                message: nil,
+                statusCode: nil,
+                retry: nil,
+                state: newState,
+                reason: reason,
+                retryDelayMs: retryDelay.map { $0 * 1000.0 },
+                attempt: retryDelay.map { _ in Double(self.reconnectStrategy.currentReconnectAttempts) }
             )
-            // State events represent immediate connection lifecycle transitions and must be flushed
-            // to JS immediately to prevent UI and React hook state desynchronization.
-            self.eventBuffer.flush()
-        }
+        )
+        // State events represent immediate connection lifecycle transitions and must be flushed
+        // to JS immediately to prevent UI and React hook state desynchronization.
+        self.eventBuffer.flush()
     }
 
     private func startConnectionAttempt(state: SseState, resetRetryState: Bool) {
@@ -387,6 +403,10 @@ extension NitroSse {
             self.reconnectStrategy.reset()
         }
         self.connectionAttemptVersion += 1
+        // start() while reconnecting ("Retry Now") can replace an attempt that is still in flight.
+        self.eventSource?.stop()
+        self.eventSource = nil
+        self.finishActiveRequestInspector()
         self.updateState(state)
         self.establishConnection(attemptVersion: self.connectionAttemptVersion)
     }
@@ -398,7 +418,7 @@ extension NitroSse {
         }
     }
 
-    private func teardownActiveTransport() {
+    private func teardownActiveTransport(keepsBackgroundTask: Bool = false) {
         dispatcher.assertOnQueue()
         self.networkChangeDebounceCancellable?.cancel()
         self.networkChangeDebounceCancellable = nil
@@ -408,7 +428,9 @@ extension NitroSse {
         self.eventSource = nil
         self.finishActiveRequestInspector()
         self.isRunning = false
-        self.lifecycleManager?.cleanupBackgroundTask()
+        if !keepsBackgroundTask {
+            self.lifecycleManager?.cleanupBackgroundTask()
+        }
     }
 
     private func hibernateConnection() {
@@ -433,9 +455,11 @@ extension NitroSse {
         }
     }
 
+    /// 0 means no limit, as for the wait for the server's response.
     private func scheduleInterceptorTimeout(attemptVersion: Int, timeoutMs: Double) {
         self.interceptorTimeoutCancellable?.cancel()
         self.interceptorTimeoutCancellable = nil
+        guard timeoutMs > 0 else { return }
         self.interceptorTimeoutCancellable = dispatcher.asyncAfter(delay: timeoutMs / 1000.0) { [weak self] in
             guard let self = self,
                   self.isRunning,
@@ -445,7 +469,7 @@ extension NitroSse {
             }
             self.interceptorTimeoutCancellable = nil
             let error = NSError(
-                domain: "NitroSse",
+                domain: nitroSseErrorDomain,
                 code: -1,
                 userInfo: [
                     NSLocalizedDescriptionKey: "onBeforeRequest interceptor timed out after \(timeoutMs) ms"
@@ -463,12 +487,12 @@ extension NitroSse {
         let timeoutMs = capturedConfig.connectionTimeoutMs ?? 15000.0
         scheduleInterceptorTimeout(attemptVersion: attemptVersion, timeoutMs: timeoutMs)
 
+        // A result that comes after the timeout is stale: the timeout has ended the attempt.
         let settleInterceptor: (@escaping (NitroSse) -> Void) -> Void = { [weak self] action in
             self?.dispatcher.async { [weak self] in
                 guard let self = self,
                       self.isRunning,
-                      attemptVersion == self.connectionAttemptVersion,
-                      self.interceptorTimeoutCancellable != nil else {
+                      attemptVersion == self.connectionAttemptVersion else {
                     return
                 }
                 self.interceptorTimeoutCancellable?.cancel()
@@ -489,6 +513,8 @@ extension NitroSse {
                     let baseConfig = strongSelf.config ?? capturedConfig
                     var mergedHeaders = baseConfig.headers ?? [:]
                     for (key, value) in newHeaders {
+                        // Header names ignore case; with both keys kept, dictionary order would pick the value.
+                        mergedHeaders = mergedHeaders.filter { $0.key.caseInsensitiveCompare(key) != .orderedSame }
                         mergedHeaders[key] = value
                     }
                     let connectionConfig = baseConfig.copyWith(headers: mergedHeaders)
@@ -522,24 +548,20 @@ extension NitroSse {
         self.consecutiveAuthErrors += 1
         let limit = Self.safeNonNegativeInt(self.config?.maxAuthRetries, defaultValue: Self.defaultMaxAuthRetries)
         if self.consecutiveAuthErrors > limit {
-            self.failAndStop(message: "Auth retry limit reached (\(limit)). Stopping.", statusCode: -1)
+            self.recordClientError(.authLimit)
+            self.failAndStop(
+                message: "Auth retry limit reached (\(limit)). Stopping.",
+                reason: .authLimit
+            )
             return
         }
 
-        self.eventBuffer.push(
-            SseEvent(
-                type: .error,
-                data: nil,
-                parsedData: nil,
-                id: nil,
-                event: nil,
-                message: "Interceptor Error: \(error.localizedDescription)",
-                statusCode: -1,
-                retry: nil,
-                state: nil
-            )
+        self.recordClientError(.interceptorError)
+        self.pushErrorEvent(
+            message: "Interceptor Error: \(error.localizedDescription)",
+            reason: .interceptorError
         )
-        self.scheduleAutomaticReconnect(isError: true, attemptVersion: attemptVersion)
+        self.scheduleAutomaticReconnect(isError: true, reason: .interceptorError, attemptVersion: attemptVersion)
     }
 
     private func performEstablishConnection(attemptVersion: Int, connectionConfig: SseConfig? = nil) {
@@ -550,18 +572,18 @@ extension NitroSse {
         let parsedUrl = URL(string: targetUrlString)
         let scheme = parsedUrl?.scheme?.lowercased()
         guard let url = parsedUrl, let validScheme = scheme, ["http", "https"].contains(validScheme) else {
-            self.failAndStop(message: "Invalid URL: \(targetUrlString)", statusCode: -1)
+            self.recordClientError(.invalidConfig)
+            self.failAndStop(message: "Invalid URL: \(targetUrlString)", reason: .invalidConfig)
             return
         }
 
         self.metrics.recordConnectionAttemptStart(now: Date().timeIntervalSince1970 * 1000)
         self.currentAttemptHasParseError = false
 
-        self.updateState(.connecting)
         self.finishActiveRequestInspector()
 
         let request = SseConnectionHandler.createRequest(url: url, config: config, lastProcessedId: lastProcessedId)
-        self.requestId = NitroSseNetworkInspector.reportRequestStart(request, encodedDataLength: 0)
+        self.requestId = NitroSseNetworkInspector.reportRequestStart(request)
 
         self.eventSource = SseConnectionHandler.createEventSource(
             url: url,
@@ -574,7 +596,7 @@ extension NitroSse {
         )
     }
 
-    private func stopInternal(emitClosed: Bool = true) {
+    private func stopInternal(emitClosed: Bool = true, keepsBackgroundTask: Bool = false) {
         dispatcher.assertOnQueue()
         self.metrics.recordConnectionEnded()
         self.isReconnecting = false
@@ -587,41 +609,60 @@ extension NitroSse {
         }
         if isDispatcherDestroyed {
             self.eventBuffer.clear()
+            self.deliveryGate.reset()
         }
         self.wasRunningBeforeNetworkLoss = false
         self.wasRunningBeforeHibernation = false
-        self.teardownActiveTransport()
+        self.teardownActiveTransport(keepsBackgroundTask: keepsBackgroundTask)
         self.reconnectStrategy.reset()
     }
 
-    private func failAndStop(message: String, statusCode: Double? = nil, data: String? = nil) {
+    private func failAndStop(
+        message: String,
+        reason: SseEventReason,
+        statusCode: Double? = nil,
+        data: String? = nil
+    ) {
         dispatcher.assertOnQueue()
         self.connectionAttemptVersion += 1
-        self.eventBuffer.push(
-            SseEvent(
-                type: .error,
-                data: data,
-                parsedData: nil,
-                id: nil,
-                event: nil,
-                message: message,
-                statusCode: statusCode,
-                retry: nil,
-                state: nil
-            )
-        )
-        self.updateState(.failed)
+        self.pushErrorEvent(message: message, statusCode: statusCode, reason: reason, data: data)
+        self.updateState(.failed, reason: reason)
         self.stopInternal()
     }
 
+    /// Stats for an error that did not come from the transport, which records its own failures: the error
+    /// code is the event's `reason` (same on Android and Web).
+    private func recordClientError(_ reason: SseEventReason) {
+        self.metrics.recordError(errorCode: reason.stringValue, now: Date().timeIntervalSince1970 * 1000)
+    }
+
+    /// Monotonic dispatch clock (`DispatchTime`, excludes sleep) for session stability, unaffected by wall-clock
+    /// changes. Not `ProcessInfo`'s uptime: that is an Apple required-reason API every host app would have to declare.
+    static func monotonicNowMs() -> Double {
+        return Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000
+    }
+
     /// Reconnects with exponential backoff coordinated externally via SseDispatcher and attemptVersion.
-    private func scheduleAutomaticReconnect(isError: Bool, fixedDelay: TimeInterval? = nil, attemptVersion: Int) {
+    private func scheduleAutomaticReconnect(
+        isError: Bool,
+        reason: SseEventReason,
+        fixedDelay: TimeInterval? = nil,
+        attemptVersion: Int
+    ) {
         dispatcher.assertOnQueue()
         guard isRunning, attemptVersion == self.connectionAttemptVersion else { return }
 
+        // A session that closed before proving stable is backed off like an error, even on a clean close.
+        let stable = reconnectStrategy.settleSession(nowMs: Self.monotonicNowMs())
+        let effectiveIsError = isError || !stable
+
         if reconnectStrategy.hasReachedMaxAttempts() {
             let maxAttempts = reconnectStrategy.maxReconnectAttempts
-            failAndStop(message: "Max reconnection attempts reached (\(maxAttempts)).")
+            recordClientError(.maxReconnectAttempts)
+            failAndStop(
+                message: "Max reconnection attempts reached (\(maxAttempts)).",
+                reason: .maxReconnectAttempts
+            )
             return
         }
 
@@ -630,7 +671,7 @@ extension NitroSse {
             reconnectStrategy.recordAttempt()
             delay = customDelay
         } else {
-            delay = reconnectStrategy.nextDelay(isError: isError)
+            delay = reconnectStrategy.nextDelay(isError: effectiveIsError)
         }
         self.metrics.recordReconnectDelay(seconds: delay)
 
@@ -639,7 +680,7 @@ extension NitroSse {
         self.connectionAttemptVersion += 1
         let newVersion = self.connectionAttemptVersion
         self.isReconnecting = true
-        self.updateState(.reconnecting)
+        self.updateState(.reconnecting, reason: reason, retryDelay: delay)
         eventSource?.stop()
         eventSource = nil
         dispatcher.asyncAfter(delay: delay) { [weak self] in
@@ -661,7 +702,7 @@ extension NitroSse: SseConnectionDelegate {
     func connectionDidOpen(response: HTTPURLResponse, attemptVersion: Int) {
         dispatcher.assertOnQueue()
         guard attemptVersion == self.connectionAttemptVersion else { return }
-        self.reconnectStrategy.reset()
+        self.reconnectStrategy.markSessionOpened(nowMs: Self.monotonicNowMs())
         self.consecutiveAuthErrors = 0
         let isReconnect = self.isReconnecting || self.currentState == .reconnecting
         self.isReconnecting = false
@@ -674,7 +715,6 @@ extension NitroSse: SseConnectionDelegate {
 
         NitroSseNetworkInspector.reportResponseStart(
             self.requestId,
-            url: response.url?.absoluteString ?? self.config?.url,
             response: response,
             statusCode: response.statusCode,
             headers: response.stringHeaders
@@ -685,13 +725,15 @@ extension NitroSse: SseConnectionDelegate {
             SseEvent(
                 type: .open,
                 data: nil,
-                parsedData: nil,
                 id: nil,
                 event: nil,
                 message: nil,
                 statusCode: Double(response.statusCode),
                 retry: nil,
-                state: nil
+                state: nil,
+                reason: nil,
+                retryDelayMs: nil,
+                attempt: nil
             )
         )
     }
@@ -708,6 +750,14 @@ extension NitroSse: SseConnectionDelegate {
             decompressedBytes: decompressedBytes,
             now: Date().timeIntervalSince1970 * 1000
         )
+    }
+
+    func connectionShouldPauseReading(attemptVersion: Int) -> Bool {
+        dispatcher.assertOnQueue()
+        guard attemptVersion == self.connectionAttemptVersion, self.deliveryGate.isPaused else { return false }
+        // Reading goes on once JS has processed the backlog, so do not hold it until the batching interval ends.
+        self.eventBuffer.flush()
+        return true
     }
 
     func connectionDidParseLines(count: Int, attemptVersion: Int) {
@@ -729,31 +779,38 @@ extension NitroSse: SseConnectionDelegate {
         self.metrics.recordConnectionEnded()
         self.finishActiveRequestInspector()
         if self.isRunning {
-            self.scheduleAutomaticReconnect(isError: false, attemptVersion: attemptVersion)
+            self.scheduleAutomaticReconnect(isError: false, reason: .serverClosed, attemptVersion: attemptVersion)
         }
     }
 
-    func connectionDidReceiveMessage(eventType: String, data: String, lastEventId: String, attemptVersion: Int) {
+    func connectionDidReceiveMessage(eventType: String?, data: String, lastEventId: String?, attemptVersion: Int) {
         dispatcher.assertOnQueue()
         guard attemptVersion == self.connectionAttemptVersion else { return }
+        self.reconnectStrategy.markDataReceived()
         let now = Date().timeIntervalSince1970 * 1000
         self.metrics.recordMessage(eventType: eventType, data: data, now: now)
 
-        let parsedData = (self.config?.autoParseJSON == true) ? SseEventBuffer.parseJsonToAnyMap(data) : nil
-
-        self.eventBuffer.push(
+        self.pushStreamEvent(
             SseEvent(
                 type: .message,
                 data: data,
-                parsedData: parsedData,
                 id: lastEventId,
                 event: eventType,
                 message: nil,
-                statusCode: 200,
+                statusCode: nil,
                 retry: nil,
-                state: nil
+                state: nil,
+                reason: nil,
+                retryDelayMs: nil,
+                attempt: nil
             )
         )
+    }
+
+    /// Buffers an event the server sent; unlike lifecycle events, these can pause reading.
+    private func pushStreamEvent(_ event: SseEvent) {
+        self.deliveryGate.received(event)
+        self.eventBuffer.push(event)
     }
 
     func connectionDidReceiveComment(_ comment: String, attemptVersion: Int) {
@@ -761,19 +818,20 @@ extension NitroSse: SseConnectionDelegate {
         guard attemptVersion == self.connectionAttemptVersion else { return }
         let now = Date().timeIntervalSince1970 * 1000
         self.metrics.recordComment(comment, now: now)
-        // NOTE(breaking-change): Push heartbeat across JSI only when JS registers a 'heartbeat' listener / onHeartbeat
-        // (see SseEventType in src/SseInterface.ts). readTimeoutMs does not depend on this event.
-        self.eventBuffer.push(
+        guard self.heartbeatEventsEnabled else { return }
+        self.pushStreamEvent(
             SseEvent(
                 type: .heartbeat,
                 data: nil,
-                parsedData: nil,
                 id: nil,
                 event: nil,
                 message: comment,
                 statusCode: nil,
                 retry: nil,
-                state: nil
+                state: nil,
+                reason: nil,
+                retryDelayMs: nil,
+                attempt: nil
             )
         )
     }
@@ -827,7 +885,9 @@ extension NitroSse: SseConnectionDelegate {
                 self.config?.maxAuthRetries,
                 defaultValue: Self.defaultMaxAuthRetries
             ),
-            maxRetryIntervalSeconds: (self.config?.maxRetryIntervalMs ?? 30000.0) / 1000.0
+            maxRetryIntervalSeconds: (self.config?.maxRetryIntervalMs ?? 30000.0) / 1000.0,
+            // Read before scheduling a reconnect, which settles (consumes) the session.
+            hasOpened: self.reconnectStrategy.hasOpenSession
         )
         applyFailureDecision(
             SseFailureClassifier.classify(context: context, policy: policy),
@@ -837,59 +897,73 @@ extension NitroSse: SseConnectionDelegate {
     }
 
     private func applyFailureDecision(_ decision: SseFailureDecision, errorBody: String?, attemptVersion: Int) {
+        let reason = decision.reason
         switch decision {
-        case let .failAndStop(message, statusCode):
-            self.failAndStop(message: message, statusCode: statusCode, data: errorBody)
+        case let .failAndStop(message, statusCode, _):
+            self.failAndStop(message: message, reason: reason, statusCode: statusCode, data: errorBody)
         case let .authLimitReached(message, statusCode):
             self.consecutiveAuthErrors += 1
-            self.failAndStop(message: message, statusCode: statusCode, data: errorBody)
+            self.failAndStop(message: message, reason: reason, statusCode: statusCode, data: errorBody)
         case let .authRetry(message, statusCode):
             self.consecutiveAuthErrors += 1
-            pushErrorEvent(message: message, statusCode: statusCode, data: errorBody)
-            self.scheduleAutomaticReconnect(isError: true, attemptVersion: attemptVersion)
+            pushErrorEvent(message: message, statusCode: statusCode, reason: reason, data: errorBody)
+            self.scheduleAutomaticReconnect(isError: true, reason: reason, attemptVersion: attemptVersion)
         case let .retryAfter(message, statusCode, delaySeconds):
-            pushErrorEvent(message: message, statusCode: statusCode, retry: delaySeconds * 1000.0, data: errorBody)
-            self.scheduleAutomaticReconnect(isError: true, fixedDelay: delaySeconds, attemptVersion: attemptVersion)
-        case let .rateLimitBackoff(message, statusCode):
-            pushErrorEvent(message: message, statusCode: statusCode, data: errorBody)
-            self.scheduleAutomaticReconnect(isError: true, attemptVersion: attemptVersion)
-        case let .transientRetry(message, statusCode, markStale):
-            if markStale {
-                self.updateState(.stale)
-            }
-            pushErrorEvent(message: message, statusCode: statusCode, data: errorBody)
-            self.scheduleAutomaticReconnect(isError: true, attemptVersion: attemptVersion)
+            pushErrorEvent(
+                message: message,
+                statusCode: statusCode,
+                reason: reason,
+                retry: delaySeconds * 1000.0,
+                data: errorBody
+            )
+            self.scheduleAutomaticReconnect(
+                isError: true,
+                reason: reason,
+                fixedDelay: delaySeconds,
+                attemptVersion: attemptVersion
+            )
+        case let .transientRetry(message, statusCode, _):
+            pushErrorEvent(message: message, statusCode: statusCode, reason: reason, data: errorBody)
+            self.scheduleAutomaticReconnect(isError: true, reason: reason, attemptVersion: attemptVersion)
         }
     }
 
-    private func pushErrorEvent(message: String, statusCode: Double?, retry: Double? = nil, data: String? = nil) {
+    /// `statusCode` reaches JS only when it is a real HTTP status: a non-positive value becomes `nil`.
+    private func pushErrorEvent(
+        message: String,
+        statusCode: Double? = nil,
+        reason: SseEventReason,
+        retry: Double? = nil,
+        data: String? = nil
+    ) {
         self.eventBuffer.push(
             SseEvent(
                 type: .error,
                 data: data,
-                parsedData: nil,
                 id: nil,
                 event: nil,
                 message: message,
-                statusCode: statusCode,
+                statusCode: statusCode.flatMap { $0 > 0 ? $0 : nil },
                 retry: retry,
-                state: nil
+                state: nil,
+                reason: reason,
+                retryDelayMs: nil,
+                attempt: nil
             )
         )
     }
 
     private func reportFailureToInspector(response: HTTPURLResponse?, httpStatusCode: Int?) {
         // Only report response start if an actual HTTP error response arrived (200 is reported in connectionDidOpen)
-        if let http = httpStatusCode {
+        if let response = response, let http = httpStatusCode {
             NitroSseNetworkInspector.reportResponseStart(
                 self.requestId,
-                url: response?.url?.absoluteString ?? self.config?.url,
                 response: response,
                 statusCode: http,
-                headers: response?.stringHeaders ?? [:]
+                headers: response.stringHeaders
             )
         }
-        NitroSseNetworkInspector.reportRequestFailed(self.requestId, cancelled: false)
+        NitroSseNetworkInspector.reportRequestFailed(self.requestId)
         self.requestId = nil
     }
 }

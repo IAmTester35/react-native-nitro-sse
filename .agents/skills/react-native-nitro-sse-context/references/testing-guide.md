@@ -31,8 +31,8 @@ Because the library interfaces directly with OS-level networking and hardware li
 - **Objective**:
   - Verifies public API functions `createNitroSse()`, `getState()`, and `NitroSseClient.ts`.
   - Validates registration and removal of typed event listeners (`addEventListener` & `removeEventListener`).
-  - Ensures event dispatching matches standard `type` (`message`, `open`, `error`, `state`, etc.) or custom event names (`event.event`).
-  - Tests the Mock Engine (`mode: 'replace'` and `mode: 'inject'`), mock `SseState` transitions, streaming rate (`eventsPerSecond`), simulated error rate (`errorRate`), and manual event injection (`injectMockEvent`).
+  - Ensures lifecycle events reach only their own listeners, and named events only `<name>` listeners.
+  - Tests option validation, `autoParseJSON`, `onBatch`, `setHeaders` and heartbeat forwarding. `FetchSseDriver.test.ts` covers the Web driver, `useNitroSse.test.tsx` the hook with a hand-written harness, and `useNitroSse.react.test.tsx` the hook in React Native's own renderer (effect order, StrictMode, state updates).
 - **Execution Command**:
   ```bash
   yarn test
@@ -46,10 +46,9 @@ Because the library interfaces directly with OS-level networking and hardware li
 - **Test Suite List**:
   - `NitroSseLogicTest.kt`: Tests core logic of `NitroSse.kt` (State machine, backoff, versioning, config parameter validation for `NaN`/infinity/negative numbers, interceptor timeouts).
   - `NitroSseCoordinatorTest.kt`: Tests thread coordination, combining event buffering with custom dispatchers and network monitor generation tracking.
-  - `NitroSseIntegrationTest.kt`: Integration tests for OkHttp SSE data streaming.
-  - `NitroSseJsonTest.kt`: Tests JSON string parsing using `JsonUtils`.
   - `AndroidSseDispatcherTest.kt` & `TestSseDispatcher.kt`: Virtual-time dispatcher allowing immediate execution of async tasks without requiring real Android OS HandlerThreads.
-  - `HeartbeatScannerTest.kt`: Tests keep-alive ping comment filtering (`: keep-alive`).
+  - `SseEventInboxTest.kt`: Tests the order and batching of events handed from OkHttp's thread to the dispatcher.
+  - `SseDeliveryGateTest.kt` & `NitroSseBackpressureTest.kt`: Test the limit on events waiting for JS, the latter over real sockets; a blocked JS thread is simulated by not acknowledging batches.
 - **Execution Command**:
   ```bash
   yarn test:android
@@ -63,17 +62,20 @@ Because the library interfaces directly with OS-level networking and hardware li
 - **File Location**: `ios/Tests/`
 - **Test Suite List**:
   - `NitroSseWireProtocolTests.swift`: Tests WHATWG Server-Sent Events HTTP framing, multi-line data, comments, ID reset/null handling, retry directives, and UTF-8 multibyte chunk buffering.
-  - `SseConnectionHandlerTests.swift`: Tests native `URLSessionDataDelegate` connection, response headers, `text/event-stream` validation, HTTP 204/429 status codes, and `stop()` cancellation.
+  - `SseConnectionHandlerTests.swift`: Tests native `URLSessionDataDelegate` connection, response headers, `text/event-stream` validation, and HTTP 204/429 status codes.
+  - `MockParserDelegate.swift`: Records everything `SseEventParser` reports; shared by the parser tests.
+  - `InertURLProtocol.swift`: Accepts every request and never answers. Use it (`protocolClasses: [InertURLProtocol.self]`) in tests that call the delegate methods themselves: a real refused connection would race with them.
   - `MockURLProtocol.swift`: In-memory `URLProtocol` for deterministic, offline HTTP/SSE simulation without real socket servers.
-  - `NitroSseTests.swift`: Tests state transitions, config parameter validation (`testReconnectStrategyValidation`, `testEventBufferMaxBufferSizeValidation`), header updates, restarts, flushing, and error retries in Swift.
+  - `NitroSseTests.swift`: Tests state transitions, config parameter validation (`testReconnectStrategyValidation`, `testEventBufferMaxBufferSizeValidation`), header replacement, restarts, flushing, and error retries in Swift.
   - `NitroSseCoordinatorTests.swift`: Tests coordination between `SseEventBuffer`, `SseReconnectStrategy`, `SseNetworkMonitor`, and `SseLifecycleManager`.
-  - `NitroSseIntegrationTests.swift`: Live HTTP integration tests simulating socket streams against local test server.
+  - `SseDeliveryGateTests.swift` & `NitroSseBackpressureTests.swift`: Same as on Android. They use a local TCP server, because `MockURLProtocol` cannot show whether reading pauses.
   - `MockSseDispatcher.swift`: Synchronous mock dispatcher to test async logic on main/test threads without thread leaks.
+  - Wait for something that must happen with `testWaitTimeout`, never a short value of your own: CI machines can stall for several seconds. Keep a short wait only for an inverted expectation.
 - **Execution Command**:
   ```bash
   yarn test:ios
   ```
-  _(Invokes `xcodebuild test` on Xcode workspace `example/ios/NitroSseExample.xcworkspace` targeting iPhone 16e Simulator)._
+  _(Runs `scripts/test-ios.sh`, auto-selecting an available iPhone simulator — preferring a booted one, then the newest iOS runtime — or `IOS_SIMULATOR_DESTINATION` if set, and invokes `xcodebuild test` on `example/ios/NitroSseExample.xcworkspace`)._
 
 ---
 
@@ -84,7 +86,7 @@ Because the library interfaces directly with OS-level networking and hardware li
 | **TypeScript Typecheck** | `yarn typecheck`    | Validates TypeScript types using `tsc --noEmit`.                                           |
 | **ESLint Check**         | `yarn lint`         | Lints `.ts`, `.tsx`, and `.js` files.                                                      |
 | **ESLint Fix**           | `yarn lint --fix`   | Automatically fixes code formatting and lint errors.                                       |
-| **JS Unit Tests**        | `yarn test`         | Runs Jest unit tests for JS API & Mocking engine.                                          |
+| **JS Unit Tests**        | `yarn test`         | Runs Jest unit tests for the JS API, hook & Web driver.                                    |
 | **Android Tests**        | `yarn test:android` | Runs Kotlin unit tests via Gradle.                                                         |
 | **iOS Tests**            | `yarn test:ios`     | Runs Swift unit tests via `xcodebuild`.                                                    |
 | **Full Native Tests**    | `yarn test:native`  | Runs both `test:android` and `test:ios`.                                                   |
@@ -94,7 +96,7 @@ Because the library interfaces directly with OS-level networking and hardware li
 
 ## 6. Canonical Testing URL Convention
 
-All unit, integration, and mock tests across all layers (TypeScript, Kotlin, and Swift) MUST use the canonical test endpoint constant instead of arbitrary or random URLs
+All unit and integration tests across all layers (TypeScript, Kotlin, and Swift) MUST use the canonical test endpoint constant instead of arbitrary or random URLs
 
 ```typescript
 // TypeScript (Jest)
@@ -111,5 +113,5 @@ private const val TEST_URL = "http://localhost:33333/events"
 private let TEST_URL = "http://localhost:33333/events"
 ```
 
-- Standardizes test endpoint configurations to match the local mock SSE server (`node example/sse-server.js`).
+- Standardizes test endpoint configurations to match the local SSE test server (`yarn server`, `example/script/sse-server.mjs`).
 - Prevents test flakiness and disparate URL definitions across multi-platform test suites.

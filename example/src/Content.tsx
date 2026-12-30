@@ -19,7 +19,7 @@ export interface LogEntry {
 export interface ContentProps {
   logs: LogEntry[];
   state: SseState;
-  isConnected: boolean;
+  isActive: boolean;
   onToggleConnection: () => void;
   onClearLogs: () => void;
 }
@@ -35,7 +35,7 @@ const TYPE_COLORS: Record<string, string> = {
 export function Content({
   logs,
   state,
-  isConnected,
+  isActive,
   onToggleConnection,
   onClearLogs,
 }: ContentProps) {
@@ -50,10 +50,10 @@ export function Content({
         </View>
         <View style={styles.actions}>
           <TouchableOpacity
-            style={[styles.btn, isConnected ? styles.btnStop : styles.btnStart]}
+            style={[styles.btn, isActive ? styles.btnStop : styles.btnStart]}
             onPress={onToggleConnection}
           >
-            <Text style={styles.btnText}>{isConnected ? 'Stop' : 'Connect'}</Text>
+            <Text style={styles.btnText}>{isActive ? 'Stop' : 'Connect'}</Text>
           </TouchableOpacity>
           {logs.length > 0 && (
             <TouchableOpacity style={styles.btnClear} onPress={onClearLogs}>

@@ -44,11 +44,16 @@ private fun parseFieldPair(line: String): Pair<String, String> {
  * Sequential line-by-line SSE parser complying with WHATWG Server-Sent Events specification.
  * Ensures strict chronological ordering between data messages, comments, and directives.
  */
-internal class SseEventReader(private val source: BufferedSource) {
+internal class SseEventReader(
+    private val source: BufferedSource,
+    initialLastEventId: String? = null
+) {
     interface Callback {
-        fun onEvent(id: String?, type: String?, data: String)
+        /** [updatesLastEventId] is true if this event itself has an `id:` field, rather than an earlier one. */
+        fun onEvent(id: String?, type: String?, data: String, updatesLastEventId: Boolean)
         fun onComment(comment: String)
         fun onRetryChange(retryMs: Long)
+        /** A block that has an `id:` field but no data, and therefore dispatches no event. */
         fun onIdUpdate(id: String?) {}
         fun onLinesParsed(count: Int) {}
     }
@@ -56,7 +61,7 @@ internal class SseEventReader(private val source: BufferedSource) {
     private val dataBuffer = StringBuilder()
     private var hasData = false
     private var eventType: String? = null
-    private var lastEventId: String? = null
+    private var lastEventId: String? = initialLastEventId?.takeIf { it.isNotEmpty() }
     private var lastEventIdBuffer: String? = null
     private var idUpdatedInCurrentEvent = false
     private var isAtStreamStart = true
@@ -142,10 +147,10 @@ internal class SseEventReader(private val source: BufferedSource) {
     }
 
     private fun handleEmptyLine(linesParsedInEvent: Int, callback: Callback): Boolean {
-        if (idUpdatedInCurrentEvent) {
+        val updatesLastEventId = idUpdatedInCurrentEvent
+        if (updatesLastEventId) {
             lastEventId = lastEventIdBuffer
             idUpdatedInCurrentEvent = false
-            callback.onIdUpdate(lastEventId)
         }
         if (hasData) {
             callback.onLinesParsed(linesParsedInEvent)
@@ -155,9 +160,10 @@ internal class SseEventReader(private val source: BufferedSource) {
             dataBuffer.setLength(0)
             hasData = false
             eventType = null
-            callback.onEvent(id, type, data)
+            callback.onEvent(id, type, data, updatesLastEventId)
             return true
         }
+        if (updatesLastEventId) callback.onIdUpdate(lastEventId)
         // WHATWG SSE: Dispatching an empty event still resets the event type buffer
         eventType = null
         return false

@@ -1,6 +1,10 @@
 import Foundation
 @testable import NitroSse
 
+/// How long a test waits for something that must happen. A wait ends as soon as it does, so only a failing test
+/// takes this long; CI machines can stall for several seconds. Do not use it to show that nothing happens.
+let testWaitTimeout: TimeInterval = 30
+
 /// Test double implementing `SseDispatcher` to allow deterministic unit testing of async and delayed blocks.
 /// Supports immediate synchronous execution or manual flushing of queued blocks to eliminate real-time test delays.
 public class MockSseDispatcher: SseDispatcher {
@@ -12,7 +16,6 @@ public class MockSseDispatcher: SseDispatcher {
     private let lock = NSLock()
     public var pendingBlocks: [() -> Void] = []
     public var pendingDelayedBlocks: [(delay: TimeInterval, block: () -> Void)] = []
-    public var onDelayedBlockScheduled: ((TimeInterval) -> Void)?
     
     public init() {}
     
@@ -45,9 +48,7 @@ public class MockSseDispatcher: SseDispatcher {
                     block()
                 }
             }))
-            let callback = onDelayedBlockScheduled
             lock.unlock()
-            callback?(delay)
         }
         return cancellable
     }

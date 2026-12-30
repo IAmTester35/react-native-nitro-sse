@@ -7,16 +7,15 @@ import kotlin.random.Random
 
 internal object SseHttpStatus {
     const val OK = 200
-    const val OK_DOUBLE = 200.0
     const val NO_CONTENT = 204
     const val NO_CONTENT_DOUBLE = 204.0
     const val SUCCESS_MAX = 299
+    const val REDIRECT_MAX = 399
     const val BAD_REQUEST = 400
     const val UNAUTHORIZED = 401
     const val FORBIDDEN = 403
     const val REQUEST_TIMEOUT = 408
     const val TOO_MANY_REQUESTS = 429
-    const val TOO_MANY_REQUESTS_DOUBLE = 429.0
     const val CLIENT_ERROR_MAX = 499
     const val INTERNAL_ERROR = 500
     const val SERVICE_UNAVAILABLE = 503
@@ -39,6 +38,8 @@ internal data class SseFailurePolicyInput(
     val nextAuthAttempt: Int,
     val maxAuthRetries: Int,
     val maxRetryIntervalMs: Long,
+    /** Whether the failed attempt had opened its stream; tells a read timeout from a connect timeout. */
+    val hasOpened: Boolean,
     val retryAfterJitterMs: Long = defaultRetryAfterJitterMs()
 )
 
@@ -87,15 +88,39 @@ private fun formatTransientErrorMessage(
 }
 
 internal sealed class SseFailureDecision {
-    data class FailAndStop(val message: String, val statusCode: Double?) : SseFailureDecision()
-    data class AuthLimitReached(val message: String, val statusCode: Double) : SseFailureDecision()
-    data class AuthRetry(val message: String, val statusCode: Double) : SseFailureDecision()
-    data class RetryAfter(val message: String, val statusCode: Double, val delayMs: Long) : SseFailureDecision()
-    data class RateLimitBackoff(val message: String, val statusCode: Double) : SseFailureDecision()
+    /** Reason carried by the `error` event and the `state` event that follows it. */
+    abstract val reason: SseEventReason
+    abstract val message: String
+    abstract val statusCode: Double?
+
+    data class FailAndStop(
+        override val message: String,
+        override val statusCode: Double?,
+        override val reason: SseEventReason
+    ) : SseFailureDecision()
+    data class AuthLimitReached(
+        override val message: String,
+        override val statusCode: Double
+    ) : SseFailureDecision() {
+        override val reason get() = SseEventReason.AUTH_LIMIT
+    }
+    data class AuthRetry(
+        override val message: String,
+        override val statusCode: Double
+    ) : SseFailureDecision() {
+        override val reason get() = SseEventReason.AUTH_ERROR
+    }
+    data class RetryAfter(
+        override val message: String,
+        override val statusCode: Double,
+        val delayMs: Long
+    ) : SseFailureDecision() {
+        override val reason get() = SseEventReason.HTTP_ERROR
+    }
     data class TransientRetry(
-        val message: String,
-        val statusCode: Double?,
-        val markStale: Boolean
+        override val message: String,
+        override val statusCode: Double?,
+        override val reason: SseEventReason
     ) : SseFailureDecision()
 }
 
@@ -127,8 +152,8 @@ internal object SseFailureClassifier {
         )
 
     fun disconnectReason(context: SseFailureContext): SseDisconnectReason = when {
-        context.statusCode >= SseHttpStatus.BAD_REQUEST ||
-            context.statusCode == SseHttpStatus.NO_CONTENT ||
+        // Every response that is not a 200 is the server's doing; a 200 is a stream that failed later.
+        (context.statusCode != SseHttpStatus.UNKNOWN && context.statusCode != SseHttpStatus.OK) ||
             context.isInvalidContentType -> SseDisconnectReason.SERVER_ERROR
         context.isParserLimit -> SseDisconnectReason.PARSER_ERROR
         context.isTimeout -> SseDisconnectReason.TIMEOUT
@@ -142,7 +167,7 @@ internal object SseFailureClassifier {
         classifyTerminal(context)
             ?: classifyAuth(context.statusCode, policy)
             ?: classifyRetryAfterOrRateLimit(context, policy)
-            ?: buildTransientRetry(context)
+            ?: buildTransientRetry(context, policy)
 
     private fun classifyTerminal(context: SseFailureContext): SseFailureDecision? {
         val statusCode = context.statusCode
@@ -155,20 +180,27 @@ internal object SseFailureClassifier {
 
         return when {
             statusCode == SseHttpStatus.NO_CONTENT ->
-                SseFailureDecision.FailAndStop("No Content (204). Stopping.", SseHttpStatus.NO_CONTENT_DOUBLE)
+                SseFailureDecision.FailAndStop(
+                    "No Content (204). Stopping.",
+                    SseHttpStatus.NO_CONTENT_DOUBLE,
+                    SseEventReason.INVALID_RESPONSE
+                )
             context.isInvalidContentType ->
                 SseFailureDecision.FailAndStop(
                     "Invalid Content-Type: expected text/event-stream. Stopping.",
-                    statusDouble
+                    statusDouble,
+                    SseEventReason.INVALID_RESPONSE
                 )
-            statusCode in SseHttpStatus.OK..SseHttpStatus.SUCCESS_MAX && statusCode != SseHttpStatus.OK ->
+            // Other 2xx, and a 3xx that OkHttp did not follow (e.g. 304 or no Location), never open a stream.
+            statusCode in SseHttpStatus.OK..SseHttpStatus.REDIRECT_MAX && statusCode != SseHttpStatus.OK ->
                 SseFailureDecision.FailAndStop(
                     "HTTP $statusCode is not a valid SSE response. Stopping.",
-                    statusDouble
+                    statusDouble,
+                    SseEventReason.INVALID_RESPONSE
                 )
             context.throwable is SseParserLimitException ->
                 // Parser resource violations (line length, event data size) are fatal and must not reconnect
-                SseFailureDecision.FailAndStop(context.throwable.message, statusDouble)
+                SseFailureDecision.FailAndStop(context.throwable.message, statusDouble, SseEventReason.PARSER_ERROR)
             isFatalClientError -> {
                 val bodyPreview = formatErrorBodyPreview(context.errorBody)
                 val finalMessage = if (bodyPreview != null) {
@@ -176,17 +208,21 @@ internal object SseFailureClassifier {
                 } else {
                     "Fatal Error ($statusCode). Stopping."
                 }
-                SseFailureDecision.FailAndStop(finalMessage, statusCode.toDouble())
+                SseFailureDecision.FailAndStop(finalMessage, statusCode.toDouble(), SseEventReason.HTTP_ERROR)
             }
             else -> null
         }
     }
 
     private fun classifyAuth(statusCode: Int, policy: SseFailurePolicyInput): SseFailureDecision? = when {
+        // NOTE: 403 is retried through onBeforeRequest on purpose. RFC 9110 §15.5.4: a client SHOULD NOT
+        // repeat the request with the same credentials but MAY repeat it with new or different ones, and
+        // gateways commonly answer 403 for expired tokens. Without an interceptor a 403 fails immediately.
         statusCode != SseHttpStatus.UNAUTHORIZED && statusCode != SseHttpStatus.FORBIDDEN -> null
         !policy.hasInterceptor -> SseFailureDecision.FailAndStop(
             "Auth Error ($statusCode) - No interceptor provided. Stopping.",
-            statusCode.toDouble()
+            statusCode.toDouble(),
+            SseEventReason.AUTH_ERROR
         )
         policy.nextAuthAttempt > policy.maxAuthRetries -> SseFailureDecision.AuthLimitReached(
             "Auth Error ($statusCode) - Retry limit reached (${policy.maxAuthRetries}). Stopping.",
@@ -218,15 +254,19 @@ internal object SseFailureClassifier {
                 )
             }
             statusCode == SseHttpStatus.TOO_MANY_REQUESTS ->
-                SseFailureDecision.RateLimitBackoff(
+                SseFailureDecision.TransientRetry(
                     message = "Rate Limited (429). Retrying with backoff...",
-                    statusCode = SseHttpStatus.TOO_MANY_REQUESTS_DOUBLE
+                    statusCode = statusCode.toDouble(),
+                    reason = SseEventReason.HTTP_ERROR
                 )
             else -> null
         }
     }
 
-    private fun buildTransientRetry(context: SseFailureContext): SseFailureDecision.TransientRetry {
+    private fun buildTransientRetry(
+        context: SseFailureContext,
+        policy: SseFailurePolicyInput
+    ): SseFailureDecision.TransientRetry {
         val statusCode = context.statusCode
         val isReportedCode = statusCode >= SseHttpStatus.BAD_REQUEST
         val reportedStatusCode = if (isReportedCode) statusCode.toDouble() else null
@@ -239,7 +279,13 @@ internal object SseFailureClassifier {
         return SseFailureDecision.TransientRetry(
             message = defaultErrorMsg,
             statusCode = reportedStatusCode,
-            markStale = context.isTimeout
+            reason = when {
+                // An HTTP status wins over a timeout: the server did answer, only its error body stalled.
+                isReportedCode -> SseEventReason.HTTP_ERROR
+                context.isTimeout && policy.hasOpened -> SseEventReason.READ_TIMEOUT
+                context.isTimeout -> SseEventReason.CONNECT_TIMEOUT
+                else -> SseEventReason.NETWORK_ERROR
+            }
         )
     }
 }

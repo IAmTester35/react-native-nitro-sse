@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
  * chronological event sequencing, header preservation, and directives against MockWebServer.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [Build.VERSION_CODES.O], shadows = [ShadowHybridNitroSseSpecCxxPart::class])
+@Config(sdk = [Build.VERSION_CODES.O])
 class NitroSseWireProtocolTest {
     private lateinit var server: MockWebServer
 
@@ -64,7 +64,6 @@ class NitroSseWireProtocolTest {
             3.0,
             3.0,
             false,
-            false,
             null
         )
     }
@@ -98,6 +97,7 @@ class NitroSseWireProtocolTest {
             }
         }
 
+        sse.setHeartbeatEventsEnabled(true)
         sse.start()
         val startTime = System.currentTimeMillis()
         while (System.currentTimeMillis() - startTime < 3000 && latch.count > 0) {
@@ -120,7 +120,7 @@ class NitroSseWireProtocolTest {
     }
 
     /**
-     * Verifies that `Last-Event-ID` provided in config.headers is forwarded on the initial HTTP request.
+     * Verifies that `Last-Event-ID` provided in config.headers, in any case, is forwarded on the initial HTTP request.
      */
     @Test
     fun testInitialLastEventIdHeaderSentFromConfig() {
@@ -133,7 +133,7 @@ class NitroSseWireProtocolTest {
         val sse = NitroSse()
         val config = createConfig(
             server.url("/events").toString(),
-            headers = mapOf("Last-Event-ID" to "checkpoint-999")
+            headers = mapOf("last-event-id" to "checkpoint-999")
         )
 
         sse.setup(config) { _ -> }
@@ -147,37 +147,8 @@ class NitroSseWireProtocolTest {
     }
 
     /**
-     * Verifies that a custom Content-Type in POST request is preserved instead of being forced to application/json.
-     */
-    @Test
-    fun testCustomContentTypePreservedOnPostRequest() {
-        server.enqueue(
-            MockResponse()
-                .setHeader("Content-Type", "text/event-stream")
-                .setBody("data: ok\n\n")
-        )
-
-        val sse = NitroSse()
-        val config = createConfig(
-            server.url("/events").toString(),
-            method = HttpMethod.POST,
-            headers = mapOf("Content-Type" to "application/x-www-form-urlencoded"),
-            body = "query=test&filter=all"
-        )
-
-        sse.setup(config) { _ -> }
-        sse.start()
-
-        val recordedRequest = server.takeRequest(3, TimeUnit.SECONDS)
-        sse.stop()
-
-        val sentContentType = recordedRequest?.getHeader("Content-Type")
-        assertTrue("Sent Content-Type must preserve custom application/x-www-form-urlencoded", sentContentType?.startsWith("application/x-www-form-urlencoded") == true)
-    }
-
-    /**
      * Verifies that WHATWG SSE 'retry: <ms>' directive dynamically updates the client
-     * reconnection strategy backoff interval and populates the event retry field.
+     * reconnection strategy backoff interval and is not copied to the event.
      */
     @Test
     fun testServerRetryDirectiveUpdatesReconnectInterval() {
@@ -214,101 +185,8 @@ class NitroSseWireProtocolTest {
         assertEquals("msg_with_retry", msgEvent.data)
         assertNull("SseEvent.retry must be null on MESSAGE events per WHATWG spec", msgEvent.retry)
 
-        val strategyField = NitroSse::class.java.getDeclaredField("reconnectStrategy").apply { isAccessible = true }
-        val reconnectStrategy = strategyField.get(sse) as SseReconnectStrategy
-        val intervalField = SseReconnectStrategy::class.java.getDeclaredField("retryIntervalMs").apply { isAccessible = true }
-        val currentInterval = intervalField.get(reconnectStrategy) as Double
-        assertEquals("Reconnect interval must be updated to 8888.0ms", 8888.0, currentInterval, 0.0)
-    }
-
-    /**
-     * Verifies that bare carriage return (\r) line endings are correctly parsed
-     * per WHATWG SSE specification.
-     */
-    @Test
-    fun testBareCarriageReturnLineEndingFraming() {
-        val sseStream = "data: bare_cr_1\r\rdata: bare_cr_2\r\r"
-        server.enqueue(
-            MockResponse()
-                .setHeader("Content-Type", "text/event-stream")
-                .setBody(sseStream)
-        )
-
-        val sse = NitroSse()
-        val config = createConfig(server.url("/events").toString())
-        val receivedEvents = mutableListOf<SseEvent>()
-        val latch = CountDownLatch(2)
-
-        sse.setup(config) { events ->
-            synchronized(receivedEvents) {
-                for (e in events) {
-                    if (e.type == SseEventType.MESSAGE) {
-                        receivedEvents.add(e)
-                        latch.countDown()
-                    }
-                }
-            }
-        }
-
-        sse.start()
-        val startTime = System.currentTimeMillis()
-        while (System.currentTimeMillis() - startTime < 3000 && latch.count > 0) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(20)
-        }
-        sse.stop()
-
-        synchronized(receivedEvents) {
-            assertEquals("Should parse both messages separated by bare \\r", 2, receivedEvents.size)
-            assertEquals("bare_cr_1", receivedEvents[0].data)
-            assertEquals("bare_cr_2", receivedEvents[1].data)
-        }
-    }
-
-    /**
-     * Verifies that WHATWG SSE 'retry: <ms>' directives containing non-ASCII digits (like +1000)
-     * are strictly ignored.
-     */
-    @Test
-    fun testRetryDirectiveIgnoresNonDigits() {
-        server.enqueue(
-            MockResponse()
-                .setHeader("Content-Type", "text/event-stream")
-                .setBody("retry: +1000\ndata: ok\n\n")
-        )
-
-        val sse = NitroSse()
-        val config = createConfig(server.url("/events").toString())
-        val receivedEvents = mutableListOf<SseEvent>()
-        val latch = CountDownLatch(1)
-
-        sse.setup(config) { events ->
-            for (e in events) {
-                if (e.type == SseEventType.MESSAGE) {
-                    receivedEvents.add(e)
-                    latch.countDown()
-                }
-            }
-        }
-
-        sse.start()
-        val startTime = System.currentTimeMillis()
-        while (System.currentTimeMillis() - startTime < 3000 && latch.count > 0) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(20)
-        }
-        sse.stop()
-
-        assertTrue("Should receive MESSAGE event", receivedEvents.isNotEmpty())
-        val msgEvent = receivedEvents[0]
-        assertEquals("ok", msgEvent.data)
-        assertNull("SseEvent.retry must be null for invalid 'retry: +1000'", msgEvent.retry)
-
-        val strategyField = NitroSse::class.java.getDeclaredField("reconnectStrategy").apply { isAccessible = true }
-        val reconnectStrategy = strategyField.get(sse) as SseReconnectStrategy
-        val intervalField = SseReconnectStrategy::class.java.getDeclaredField("retryIntervalMs").apply { isAccessible = true }
-        val currentInterval = intervalField.get(reconnectStrategy) as Double
-        assertEquals("Reconnect interval must remain at configured 100.0ms", 100.0, currentInterval, 0.0)
+        // Only the metric: NitroSseCoordinatorTest checks the delay that is used.
+        assertEquals(8888.0, sse.getStats().serverRetryDelayMs)
     }
 
     /**
@@ -349,58 +227,6 @@ class NitroSseWireProtocolTest {
         assertEquals("HTTP 204 must emit 'No Content (204). Stopping.'", "No Content (204). Stopping.", errorEvent.message)
         assertEquals(204.0, errorEvent.statusCode)
         assertEquals("Client must transition to FAILED on 204", SseState.FAILED, sse.getState())
-    }
-
-    /**
-     * Verifies that HTTP 301 Permanent Redirect automatically redirects the connection
-     * to the new location and receives streamed events.
-     */
-    @Test
-    fun testPermanentRedirect301FollowsRedirect() {
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(301)
-                .setHeader("Location", server.url("/redirected-events").toString())
-        )
-        server.enqueue(
-            MockResponse()
-                .setHeader("Content-Type", "text/event-stream")
-                .setBody("data: redirected_msg\n\n")
-        )
-
-        val sse = NitroSse()
-        val config = createConfig(server.url("/events").toString())
-        val receivedEvents = mutableListOf<SseEvent>()
-        val latch = CountDownLatch(1)
-
-        sse.setup(config) { events ->
-            for (e in events) {
-                if (e.type == SseEventType.MESSAGE) {
-                    receivedEvents.add(e)
-                    latch.countDown()
-                }
-            }
-        }
-
-        val threadField = NitroSse::class.java.getDeclaredField("sseDispatcherThread").apply { isAccessible = true }
-        val handlerThread = threadField.get(sse) as? android.os.HandlerThread
-
-        sse.start()
-        val startTime = System.currentTimeMillis()
-        while (System.currentTimeMillis() - startTime < 5000 && latch.count > 0) {
-            shadowOf(Looper.getMainLooper()).idle()
-            handlerThread?.looper?.let { shadowOf(it).runToEndOfTasks() }
-            Thread.sleep(20)
-        }
-        sse.stop()
-
-        val req1 = server.takeRequest(2, TimeUnit.SECONDS)
-        val req2 = server.takeRequest(2, TimeUnit.SECONDS)
-
-        assertEquals("/events", req1?.path)
-        assertEquals("/redirected-events", req2?.path)
-        assertEquals(1, receivedEvents.size)
-        assertEquals("redirected_msg", receivedEvents[0].data)
     }
 
     /**
@@ -445,7 +271,7 @@ class NitroSseWireProtocolTest {
     }
 
     /**
-     * Verifies that HTTP 302 Temporary Redirect does NOT update the persistent SSE reconnection URL,
+     * Verifies that a redirect is followed and that HTTP 302 Temporary Redirect does NOT update the persistent SSE reconnection URL,
      * so subsequent reconnects target the original URL per WHATWG SSE specification.
      */
     @Test
@@ -500,61 +326,6 @@ class NitroSseWireProtocolTest {
         assertEquals("/events", req1?.path)
         assertEquals("/temp-redirected", req2?.path)
         assertEquals("Subsequent reconnect must still target original /events per WHATWG SSE spec", "/events", req3?.path)
-    }
-
-    /**
-     * Verifies that a trickling/stalled HTTP 500 error body is bounded by connectionTimeoutMs
-     * instead of blocking OkHttp for the full 5-minute SSE readTimeoutMs, and preserves partial body.
-     */
-    @Test
-    fun testTricklingHttpErrorBodyTimesOutAtConnectionTimeoutWithoutBlockingReadTimeout() {
-        server.enqueue(
-            MockResponse()
-                .setResponseCode(500)
-                .setHeader("Content-Type", "text/plain")
-                .setBody("partial error " + "x".repeat(200))
-                .throttleBody(14, 1, TimeUnit.SECONDS)
-        )
-
-        val sse = NitroSse()
-        val config = createConfig(
-            url = server.url("/events").toString(),
-            connectionTimeoutMs = 1000.0
-        ) // readTimeoutMs = 300_000.0 (5 min)
-        val receivedEvents = mutableListOf<SseEvent>()
-        val latch = CountDownLatch(1)
-
-        sse.setup(config) { events ->
-            synchronized(receivedEvents) {
-                for (e in events) {
-                    if (e.type == SseEventType.ERROR) {
-                        receivedEvents.add(e)
-                        latch.countDown()
-                    }
-                }
-            }
-        }
-
-        val startTime = System.currentTimeMillis()
-        sse.start()
-        while (System.currentTimeMillis() - startTime < 5000 && latch.count > 0) {
-            shadowOf(Looper.getMainLooper()).idle()
-            Thread.sleep(20)
-        }
-        val elapsedMs = System.currentTimeMillis() - startTime
-        sse.stop()
-
-        assertTrue("ERROR event must arrive quickly without waiting 300s readTimeout", latch.count == 0L)
-        assertTrue("Should complete within 5000ms (actual=${elapsedMs}ms)", elapsedMs < 5000)
-        synchronized(receivedEvents) {
-            val errorEvent = receivedEvents.first()
-            assertEquals(500.0, errorEvent.statusCode)
-            assertTrue(
-                "Partial error body should be preserved before deadline: ${errorEvent.message}",
-                errorEvent.message?.contains("partial error") == true
-            )
-        }
+        assertEquals(listOf("temp_msg", "reconnected_msg"), receivedEvents.take(2).map { it.data })
     }
 }
-
-

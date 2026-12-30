@@ -213,11 +213,6 @@ object SseNetworkMetricsTracker {
         entry.isGzip = false
         entry.cleared = true
     }
-
-    @Synchronized
-    internal fun reset() {
-        entries.clear()
-    }
 }
 
 /**

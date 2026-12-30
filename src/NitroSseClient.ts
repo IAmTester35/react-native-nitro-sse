@@ -1,36 +1,47 @@
-import type { AnyMap } from 'react-native-nitro-modules';
-import type { NitroSse } from './NitroSse.nitro';
 import type {
+  SseBeforeRequestContext,
   SseClient,
   SseClientOptions,
-  SseConfig,
   SseEvent,
-  SseListener,
+  SseMessageEvent,
   SseStats,
   SseState,
 } from './SseInterface';
-import { MockSseEngine } from './MockSseEngine';
 import {
+  MAX_TIMER_MS,
   type SseDriver,
-  NativeDriver,
-  MockReplaceDriver,
-  MockInjectDriver,
+  type SseDriverConfig,
+  type SseDriverFactory,
 } from './SseDriver';
 import {
   NitroSseValidationError,
   NitroSseDisposedError,
-  NitroSseStateError,
 } from './NitroSseError';
 import {
   devWarn,
   isDevEnvironment,
   logError,
   UnhandledSseErrorReporter,
+  WarnOncePerName,
 } from './SseConsoleLogger';
+import {
+  isDefaultEventName,
+  LIFECYCLE_NAMES,
+  toListenerName,
+} from './SseEventNames';
+
+/** Stored form of every listener; the public overloads tie each name to the event it receives. */
+type AnyListener = (event: SseEvent) => void;
+
+/** Removes the characters that could end a header early and inject another one. */
+function stripHeaderBreaks(text: string): string {
+  return text.replace(/[\r\n\0]+/g, '');
+}
 
 /**
  * Sanitizes HTTP headers by stripping carriage returns, newlines, null bytes,
  * converting non-string values to strings, and pruning null/undefined values.
+ * Names are case-insensitive: of two that differ only in case, the later one is kept.
  */
 export function sanitizeHeaders(
   headers?: Record<string, unknown>
@@ -39,13 +50,16 @@ export function sanitizeHeaders(
     return {};
   }
   const clean: Record<string, string> = {};
+  const keptNames = new Map<string, string>();
   for (const [key, rawValue] of Object.entries(headers)) {
     if (rawValue === null || rawValue === undefined) continue;
-    const cleanKey = String(key)
-      .replace(/[\r\n\0]+/g, '')
-      .trim();
+    const cleanKey = stripHeaderBreaks(String(key)).trim();
     if (!cleanKey) continue;
-    const cleanVal = String(rawValue).replace(/[\r\n\0]+/g, '');
+    const cleanVal = stripHeaderBreaks(String(rawValue));
+    const lowerKey = cleanKey.toLowerCase();
+    const earlierKey = keptNames.get(lowerKey);
+    if (earlierKey !== undefined) delete clean[earlierKey];
+    keptNames.set(lowerKey, cleanKey);
     clean[cleanKey] = cleanVal;
   }
   return clean;
@@ -85,7 +99,7 @@ function isLoopbackUrl(url: string): boolean {
 /**
  * Warns in development when credential headers are transmitted over insecure cleartext HTTP (non-loopback).
  */
-export function warnInsecureCredentials(
+function warnInsecureCredentials(
   url?: string,
   headers?: Record<string, unknown>
 ): boolean {
@@ -112,6 +126,15 @@ export function warnInsecureCredentials(
     }
   }
   return false;
+}
+
+/** Limits a delay to what a timer supports on every platform. */
+function clampDelay(name: keyof SseClientOptions, delayMs: number): number {
+  if (delayMs <= MAX_TIMER_MS) return delayMs;
+  devWarn(
+    `[NitroSse] ${name} (${delayMs}) exceeds the longest supported delay. Clamping to ${MAX_TIMER_MS}.`
+  );
+  return MAX_TIMER_MS;
 }
 
 /**
@@ -215,6 +238,25 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
     );
   }
 
+  if (
+    config.credentials !== undefined &&
+    !['omit', 'same-origin', 'include'].includes(config.credentials)
+  ) {
+    throw new NitroSseValidationError(
+      `[NitroSse] Invalid config: 'credentials' must be 'omit', 'same-origin' or 'include', received '${config.credentials}'.`,
+      'INVALID_CONFIG',
+      { received: config.credentials }
+    );
+  }
+
+  if (config.onBatch !== undefined && typeof config.onBatch !== 'function') {
+    throw new NitroSseValidationError(
+      "[NitroSse] Invalid config: 'onBatch' must be a function.",
+      'INVALID_CONFIG',
+      { received: typeof config.onBatch }
+    );
+  }
+
   let connectionTimeoutMs = config.connectionTimeoutMs;
   if (connectionTimeoutMs !== undefined) {
     if (!Number.isFinite(connectionTimeoutMs) || connectionTimeoutMs < 0) {
@@ -223,6 +265,10 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
       );
       connectionTimeoutMs = 15000;
     }
+    connectionTimeoutMs = clampDelay(
+      'connectionTimeoutMs',
+      connectionTimeoutMs
+    );
   }
 
   let readTimeoutMs = config.readTimeoutMs;
@@ -233,6 +279,7 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
       );
       readTimeoutMs = 300000;
     }
+    readTimeoutMs = clampDelay('readTimeoutMs', readTimeoutMs);
   }
 
   let batchingIntervalMs = config.batchingIntervalMs;
@@ -243,6 +290,7 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
       );
       batchingIntervalMs = 0;
     }
+    batchingIntervalMs = clampDelay('batchingIntervalMs', batchingIntervalMs);
   }
 
   let maxBufferSize = config.maxBufferSize;
@@ -266,6 +314,7 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
     if (!Number.isFinite(maxRetryIntervalMs) || maxRetryIntervalMs < 0) {
       maxRetryIntervalMs = 30000;
     }
+    maxRetryIntervalMs = clampDelay('maxRetryIntervalMs', maxRetryIntervalMs);
   }
   if (
     retryIntervalMs !== undefined &&
@@ -307,7 +356,10 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
 
   let maxReconnectAttempts = config.maxReconnectAttempts;
   if (maxReconnectAttempts !== undefined) {
-    if (!Number.isFinite(maxReconnectAttempts) || maxReconnectAttempts < -1) {
+    if (
+      !Number.isFinite(maxReconnectAttempts) ||
+      (maxReconnectAttempts < 0 && maxReconnectAttempts !== -1)
+    ) {
       devWarn(
         `[NitroSse] Invalid maxReconnectAttempts (${maxReconnectAttempts}). Defaulting to -1 (infinite).`
       );
@@ -325,31 +377,21 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
     }
   }
 
-  if (config.mock !== undefined) {
-    if (!config.mock || typeof config.mock !== 'object') {
-      throw new NitroSseValidationError(
-        '[NitroSse] Invalid mock config: Expected an object.',
-        'INVALID_CONFIG',
-        { received: config.mock }
+  let minStableConnectionMs = config.minStableConnectionMs;
+  if (minStableConnectionMs !== undefined) {
+    if (!Number.isFinite(minStableConnectionMs) || minStableConnectionMs < 0) {
+      devWarn(
+        `[NitroSse] Invalid minStableConnectionMs (${minStableConnectionMs}). Resetting to default 10000.`
       );
+      minStableConnectionMs = 10000;
     }
-    const mode: unknown = config.mock.mode;
-    if (mode !== 'replace' && mode !== 'inject') {
-      throw new NitroSseValidationError(
-        `[NitroSse] Invalid mock config: 'mode' must be 'replace' or 'inject', received '${String(
-          mode
-        )}'.`,
-        'INVALID_CONFIG',
-        { received: mode }
-      );
-    }
-    if (!Array.isArray(config.mock.data)) {
-      throw new NitroSseValidationError(
-        "[NitroSse] Invalid mock config: 'data' must be an array of mock events.",
-        'INVALID_CONFIG',
-        { received: typeof config.mock.data }
-      );
-    }
+  }
+
+  if ((config as unknown as Record<string, unknown>).mock !== undefined) {
+    throw new NitroSseValidationError(
+      `[NitroSse] Invalid config: 'mock' was removed in v4.`,
+      'INVALID_CONFIG'
+    );
   }
 
   return {
@@ -365,107 +407,58 @@ export function validateConfig(config: SseClientOptions): SseClientOptions {
     ...(jitterFactor !== undefined ? { jitterFactor } : {}),
     ...(maxReconnectAttempts !== undefined ? { maxReconnectAttempts } : {}),
     ...(maxAuthRetries !== undefined ? { maxAuthRetries } : {}),
+    ...(minStableConnectionMs !== undefined ? { minStableConnectionMs } : {}),
   };
+}
+
+/**
+ * Strips the JS-only options before the config crosses to a driver. The single place that knows
+ * which `SseClientOptions` keys never reach native or `FetchSseDriver`.
+ */
+function toDriverConfig(options: SseClientOptions): SseDriverConfig {
+  const config: SseClientOptions = { ...options };
+  delete config.onBeforeRequest;
+  delete config.onBatch;
+  delete config.autoParseJSON;
+  return config;
 }
 
 /**
  * Public facade and typed event emitter for NitroSse, delegating streaming execution to an SseDriver strategy.
  */
 export class NitroSseClient implements SseClient {
-  private _native: NitroSse | null;
-  private _baseDriver: SseDriver;
-  private _driver: SseDriver;
-  private _listeners: Map<string, Set<SseListener>> = new Map();
-  private _legacyCallback?: (events: SseEvent[]) => void;
-  private _config?: SseConfig;
+  private readonly _driver: SseDriver;
+  /** By name, each listener with its registrations: one per `addEventListener` call not unsubscribed yet. */
+  private _listeners: Map<string, Map<AnyListener, Set<object>>> = new Map();
+  private _onBatch?: (events: SseEvent[]) => void;
+  private _autoParseJSON: boolean;
+  private _messageTap?: (event: SseMessageEvent) => void;
+  private _droppedEventWarner = new WarnOncePerName();
+  private _config: SseDriverConfig;
+  /** What `onBeforeRequest` is told; kept up to date by `_trackRequestContext`. */
+  private _requestContext: SseBeforeRequestContext = { attempt: 0 };
   private _isDisposed = false;
-  private _pendingHeaders: Record<string, string> = {};
-  private _pendingLastEventId?: string;
+  private _heartbeatEventsEnabled = false;
   private _unhandledErrorReporter = new UnhandledSseErrorReporter();
   private _warnedInsecureInterceptorUrl: string | null = null;
-  private _isConfiguring = false;
 
-  constructor(nativeOrDriver: NitroSse | SseDriver) {
-    if (
-      typeof nativeOrDriver === 'object' &&
-      nativeOrDriver !== null &&
-      'injectMockEvent' in nativeOrDriver
-    ) {
-      this._native = null;
-      this._baseDriver = nativeOrDriver as SseDriver;
-      if (typeof (this._baseDriver as any).setDispatchEvents === 'function') {
-        (this._baseDriver as any).setDispatchEvents((events: SseEvent[]) =>
-          this._dispatchEvents(events)
-        );
-      }
-    } else {
-      this._native = nativeOrDriver as NitroSse;
-      this._baseDriver = new NativeDriver(this._native, (events) =>
-        this._dispatchEvents(events)
-      );
-    }
-    this._driver = this._baseDriver;
-  }
+  /**
+   * Validates `options`, then calls `createDriver` once. Does not start the stream.
+   * @throws {NitroSseValidationError} If `options` are invalid; thrown before `createDriver` is called.
+   */
+  constructor(createDriver: SseDriverFactory, options: SseClientOptions) {
+    const validatedConfig = validateConfig(options);
 
-  static fromDriver(driver: SseDriver): NitroSseClient {
-    return new NitroSseClient(driver);
-  }
-
-  get isDisposed(): boolean {
-    return this._isDisposed;
-  }
-
-  private _checkDisposed(): void {
-    if (this._isDisposed) {
-      throw new NitroSseDisposedError();
-    }
-  }
-
-  setup(
-    config: SseClientOptions,
-    onEvent?: (events: SseEvent[]) => void
-  ): void {
-    this._checkDisposed();
-
-    if (onEvent !== undefined && typeof onEvent !== 'function') {
-      throw new NitroSseValidationError(
-        "[NitroSse] setup: 'onEvent' must be a function.",
-        'INVALID_ARGUMENT',
-        { received: typeof onEvent }
-      );
-    }
-
-    const validatedConfig = validateConfig(config);
-    this._unhandledErrorReporter.reset();
-    this._warnedInsecureInterceptorUrl = null;
-
-    if (this.isConnected()) {
-      devWarn(
-        '[NitroSse] setup() called while connection is active; stopping previous stream before reconfiguring.'
-      );
-      this._isConfiguring = true;
-      try {
-        this._driver.stop();
-      } finally {
-        this._isConfiguring = false;
-      }
-    }
-
-    const hasHeaders =
-      Object.keys(this._pendingHeaders).length > 0 ||
-      validatedConfig.headers !== undefined;
-    const cleanHeaders = hasHeaders
-      ? sanitizeHeaders({
-          ...this._pendingHeaders,
-          ...validatedConfig.headers,
-        })
-      : undefined;
+    const cleanHeaders =
+      validatedConfig.headers !== undefined
+        ? sanitizeHeaders(validatedConfig.headers)
+        : undefined;
 
     const rawOnBeforeRequest = validatedConfig.onBeforeRequest;
     const safeOnBeforeRequest = rawOnBeforeRequest
       ? async () => {
           try {
-            const h = await rawOnBeforeRequest();
+            const h = await rawOnBeforeRequest({ ...this._requestContext });
             if (h && typeof h === 'object' && !Array.isArray(h)) {
               if (this._warnedInsecureInterceptorUrl !== validatedConfig.url) {
                 const warned = warnInsecureCredentials(
@@ -492,59 +485,32 @@ export class NitroSseClient implements SseClient {
         }
       : undefined;
 
-    const pureConfig: SseConfig = { ...validatedConfig };
-    delete (pureConfig as unknown as Record<string, unknown>).onBeforeRequest;
     this._config = {
-      ...pureConfig,
+      ...toDriverConfig(validatedConfig),
       ...(cleanHeaders !== undefined ? { headers: cleanHeaders } : {}),
     };
-    this._pendingHeaders = {};
-    this._legacyCallback = onEvent;
+    this._onBatch = validatedConfig.onBatch;
+    this._autoParseJSON = validatedConfig.autoParseJSON === true;
 
-    const isDev = isDevEnvironment();
-    const mockConfig = isDev ? this._config.mock : undefined;
-    if (!isDev) {
-      delete this._config.mock;
-    }
+    this._driver = createDriver(
+      this._config,
+      (events) => this._dispatchEvents(events),
+      safeOnBeforeRequest
+    );
+  }
 
-    if (mockConfig) {
-      devWarn(
-        '\n' +
-          '=================================================================\n' +
-          '⚠️  [react-native-nitro-sse] WARNING: MOCK STREAMING IS ENABLED! ⚠️\n' +
-          `   Mode: ${mockConfig.mode.toUpperCase()} | Speed: ${
-            mockConfig.eventsPerSecond ?? 1
-          } events/sec\n` +
-          '   Please ensure mocking is disabled before building for production!\n' +
-          '=================================================================\n'
-      );
-      const mockEngine = new MockSseEngine(mockConfig, (events) => {
-        this._dispatchEvents(events);
-      });
+  get isDisposed(): boolean {
+    return this._isDisposed;
+  }
 
-      this._driver =
-        mockConfig.mode === 'replace'
-          ? new MockReplaceDriver(mockEngine)
-          : new MockInjectDriver(this._baseDriver, mockEngine);
-    } else {
-      this._driver = this._baseDriver;
-    }
-
-    // Delegate setup to the driver
-    this._driver.setup(this._config, safeOnBeforeRequest);
-
-    // Drivers reset Last-Event-ID on setup(); re-apply an id set before setup().
-    if (this._pendingLastEventId !== undefined) {
-      const pendingId = this._pendingLastEventId;
-      this._pendingLastEventId = undefined;
-      this._driver.setLastProcessedId(pendingId);
+  private _checkDisposed(): void {
+    if (this._isDisposed) {
+      throw new NitroSseDisposedError();
     }
   }
 
-  addEventListener<TData = AnyMap>(
-    type: string,
-    listener: SseListener<TData>
-  ): void {
+  // The typed overloads are declared once, on SseClient.
+  addEventListener(type: string, listener: (event: never) => void): () => void {
     this._checkDisposed();
     if (typeof type !== 'string' || !type.trim()) {
       throw new NitroSseValidationError(
@@ -565,20 +531,33 @@ export class NitroSseClient implements SseClient {
       this._unhandledErrorReporter.reset();
     }
     if (!this._listeners.has(cleanType)) {
-      this._listeners.set(cleanType, new Set());
+      this._listeners.set(cleanType, new Map());
     }
-    this._listeners.get(cleanType)!.add(listener as SseListener);
+    const listeners = this._listeners.get(cleanType)!;
+    const key = listener as AnyListener;
+    if (!listeners.has(key)) {
+      listeners.set(key, new Set());
+    }
+    const registration = {};
+    listeners.get(key)!.add(registration);
+    this._syncHeartbeatForwarding();
+    return () => {
+      if (this._isDisposed) return;
+      const registrations = this._listeners.get(cleanType)?.get(key);
+      if (registrations?.delete(registration) && registrations.size === 0) {
+        this.removeEventListener(cleanType, listener);
+      }
+    };
   }
 
-  removeEventListener<TData = AnyMap>(
-    type: string,
-    listener: SseListener<TData>
-  ): void {
+  // The typed overloads are declared once, on SseClient.
+  removeEventListener(type: string, listener: (event: never) => void): void {
     this._checkDisposed();
     if (typeof type !== 'string' || typeof listener !== 'function') {
       return;
     }
-    this._listeners.get(type.trim())?.delete(listener as SseListener);
+    this._listeners.get(type.trim())?.delete(listener as AnyListener);
+    this._syncHeartbeatForwarding();
   }
 
   removeAllEventListeners(type?: string): void {
@@ -590,17 +569,27 @@ export class NitroSseClient implements SseClient {
     } else {
       this._listeners.clear();
     }
+    this._syncHeartbeatForwarding();
+  }
+
+  /** Heartbeats cross from the driver only while a `heartbeat` listener is registered. */
+  private _syncHeartbeatForwarding(): void {
+    const wanted = (this._listeners.get('heartbeat')?.size ?? 0) > 0;
+    if (wanted === this._heartbeatEventsEnabled) return;
+    this._heartbeatEventsEnabled = wanted;
+    this._driver.setHeartbeatEventsEnabled(wanted);
   }
 
   private _emit(type: string, event: SseEvent): void {
+    if (this._isDisposed) return;
     const listeners = this._listeners.get(type);
     if (!listeners || listeners.size === 0) return;
 
     // Snapshot count to skip listeners added mid-iteration
     const snapshot = listeners.size;
     let i = 0;
-    for (const listener of listeners) {
-      if (i++ >= snapshot) break;
+    for (const listener of listeners.keys()) {
+      if (this._isDisposed || i++ >= snapshot) break;
       try {
         listener(event);
       } catch (e) {
@@ -609,60 +598,129 @@ export class NitroSseClient implements SseClient {
     }
   }
 
+  /** The single JSON parse point: runs before `onBatch` and listeners see the batch. */
+  private _parseMessageData(events: SseEvent[]): void {
+    for (const event of events) {
+      if (event?.type !== 'message' || typeof event.data !== 'string') continue;
+      try {
+        event.parsedData = JSON.parse(event.data);
+      } catch {
+        // Leave parsedData unset when data is not valid JSON
+      }
+    }
+  }
+
+  /** @internal Hook-only. Receives every `type: 'message'` event before public dispatch. */
+  _setMessageTap(tap: ((event: SseMessageEvent) => void) | undefined): void {
+    this._messageTap = tap;
+  }
+
+  /** @internal Hook-only. Whether `addEventListener(type, ...)` has registered a listener. */
+  _hasListener(type: string): boolean {
+    return (this._listeners.get(type)?.size ?? 0) > 0;
+  }
+
+  /** True when a server event delivered to `type` listeners would reach nobody, not even `onBatch` or the hook. */
+  private _isUnreceived(type: string): boolean {
+    return (
+      !this._isDisposed &&
+      !this._messageTap &&
+      !this._onBatch && // onBatch already received the event, so it was not dropped
+      !this._hasListener(type)
+    );
+  }
+
+  /** WHATWG dispatch: a named event reaches only its own listeners; lifecycle names stay reserved. */
+  private _dispatchMessage(event: SseMessageEvent): void {
+    try {
+      this._messageTap?.(event);
+    } catch (e) {
+      logError('[NitroSse] Error in message tap:', e);
+    }
+    if (this._isDisposed) return;
+    const name = toListenerName(event.event);
+    if (isDefaultEventName(name)) {
+      this._emit('message', event);
+      return;
+    }
+    if (LIFECYCLE_NAMES.has(name)) {
+      if (this._isUnreceived('message')) {
+        this._droppedEventWarner.warn(
+          name,
+          `[NitroSse] Event "${name}" has no 'message' listener and was dropped. The name is reserved for lifecycle events, so since v4 a server event using it is delivered to 'message' listeners only: add addEventListener('message', ...).`
+        );
+      }
+      this._emit('message', event);
+      return;
+    }
+    if (this._isUnreceived(name)) {
+      this._droppedEventWarner.warn(
+        name,
+        `[NitroSse] Event "${name}" has no listener and was dropped. Since v4 named events are no longer delivered to 'message' listeners: add addEventListener('${name}', ...).`
+      );
+    }
+    this._emit(name, event);
+  }
+
+  /**
+   * Derives the context from the events, once for every platform: a driver delivers the events of a failure
+   * before it asks for the headers of the next attempt.
+   */
+  private _trackRequestContext(events: SseEvent[]): void {
+    for (const event of events) {
+      if (event?.type === 'open') {
+        delete this._requestContext.lastStatusCode;
+      } else if (event?.type === 'error' && event.statusCode !== undefined) {
+        this._requestContext.lastStatusCode = event.statusCode;
+      } else if (event?.type === 'state') {
+        this._requestContext.attempt = event.attempt ?? 0;
+      }
+    }
+  }
+
   private _dispatchEvents(events: SseEvent[]): void {
     if (this._isDisposed || !Array.isArray(events)) return;
-    try {
-      this._legacyCallback?.(events);
-    } catch (e) {
-      logError('[NitroSse] Error in legacy onEvent callback:', e);
+    this._trackRequestContext(events);
+    if (this._autoParseJSON) {
+      this._parseMessageData(events);
     }
+    try {
+      this._onBatch?.(events);
+    } catch (e) {
+      logError('[NitroSse] Error in onBatch callback:', e);
+    }
+    if (this._isDisposed) return;
     for (const event of events) {
+      if (this._isDisposed) break;
       if (!event || typeof event !== 'object') continue;
       if (event.type === 'open') {
         this._unhandledErrorReporter.reset();
       } else if (event.type === 'error') {
         const hasErrorHandler =
-          Boolean(this._legacyCallback) ||
+          Boolean(this._onBatch) ||
           (this._listeners.get('error')?.size ?? 0) > 0;
         if (!hasErrorHandler) {
           this._unhandledErrorReporter.report('[NitroSse]', event);
         }
       }
-      // NOTE: Deviates from WHATWG EventSource. A named event (`event: <name>`) is emitted to BOTH
-      // 'message' and '<name>' listeners; the spec dispatches it to '<name>' only. Server event names
-      // also share the namespace with lifecycle events ('open', 'error', 'close', 'heartbeat', 'state'),
-      // so e.g. `event: error` reaches 'error' listeners with `type: 'message'`.
-      // TODO(breaking-change): Dispatch named events to their own listeners only and isolate lifecycle
-      // names. Must ship together with the matching change in useNitroSse (onMessage + events).
-      if (event.type) {
+      if (event.type === 'message') {
+        this._dispatchMessage(event);
+      } else if (event.type) {
         this._emit(event.type, event);
       }
-      if (event.event && event.event !== event.type) {
-        this._emit(event.event, event);
-      }
-      if (event.type === 'state' && event.state === 'closed') {
-        this._emit('close', {
-          type: 'close',
-          statusCode: event.statusCode ?? 200,
-          state: 'closed',
-        });
+      if (
+        !this._isDisposed &&
+        event.type === 'state' &&
+        event.state === 'closed'
+      ) {
+        this._emit('close', { type: 'close' });
       }
     }
   }
 
   start(): void {
     this._checkDisposed();
-    if (this._isConfiguring) {
-      devWarn(
-        '[NitroSse] Ignoring start() called synchronously during setup() teardown.'
-      );
-      return;
-    }
-    if (!this._config) {
-      throw new NitroSseStateError(
-        '[NitroSse] Cannot start SSE stream: client is not configured. Call setup(config) first.'
-      );
-    }
+    this._requestContext.attempt = 0;
     this._driver.start();
   }
 
@@ -673,17 +731,7 @@ export class NitroSseClient implements SseClient {
 
   restart(): void {
     this._checkDisposed();
-    if (this._isConfiguring) {
-      devWarn(
-        '[NitroSse] Ignoring restart() called synchronously during setup() teardown.'
-      );
-      return;
-    }
-    if (!this._config) {
-      throw new NitroSseStateError(
-        '[NitroSse] Cannot restart SSE stream: client is not configured. Call setup(config) first.'
-      );
-    }
+    this._requestContext.attempt = 0;
     this._driver.restart();
   }
 
@@ -692,41 +740,8 @@ export class NitroSseClient implements SseClient {
     this._driver.flush();
   }
 
-  isConnected(): boolean {
-    if (this._isDisposed) return false;
-    return this._driver.isConnected();
-  }
-
   getStats(): SseStats {
-    if (this._isDisposed) {
-      return {
-        rawBytesReceived: 0,
-        decompressedBytesReceived: undefined,
-        totalBytesReceived: 0,
-        chunksReceived: 0,
-        lastStatusCode: undefined,
-        totalEventsReceived: 0,
-        commentsReceived: 0,
-        linesParsed: 0,
-        parseErrors: 0,
-        serverRetryDelayMs: undefined,
-        connectedAt: undefined,
-        timeToFirstByteMs: undefined,
-        lastEventTime: undefined,
-        lastHeartbeatTime: undefined,
-        maxEventGapMs: 0,
-        eventsBuffered: 0,
-        peakBufferedEvents: 0,
-        bufferFlushCount: 0,
-        bufferOverflowCount: 0,
-        connectionAttempts: 0,
-        reconnectCount: 0,
-        lastReconnectDelayMs: undefined,
-        disconnectReason: 'user_stop',
-        lastErrorTime: undefined,
-        lastErrorCode: undefined,
-      };
-    }
+    this._checkDisposed();
     return this._driver.getStats();
   }
 
@@ -735,24 +750,19 @@ export class NitroSseClient implements SseClient {
     return this._driver.getState();
   }
 
-  updateHeaders(headers: Record<string, string>): void {
+  setHeaders(headers: Record<string, string>): void {
     this._checkDisposed();
     if (!headers || typeof headers !== 'object' || Array.isArray(headers)) {
       throw new NitroSseValidationError(
-        "[NitroSse] updateHeaders: 'headers' must be an object of key-value pairs.",
+        "[NitroSse] setHeaders: 'headers' must be an object of key-value pairs.",
         'INVALID_ARGUMENT',
         { received: headers }
       );
     }
     const clean = sanitizeHeaders(headers);
-    if (!this._config) {
-      this._pendingHeaders = { ...this._pendingHeaders, ...clean };
-      this._driver.updateHeaders(clean);
-    } else {
-      warnInsecureCredentials(this._config.url, clean);
-      this._config.headers = { ...this._config.headers, ...clean };
-      this._driver.updateHeaders(this._config.headers);
-    }
+    warnInsecureCredentials(this._config.url, clean);
+    this._config.headers = clean;
+    this._driver.setHeaders(clean);
   }
 
   setLastProcessedId(id: string): void {
@@ -764,31 +774,17 @@ export class NitroSseClient implements SseClient {
         { received: id }
       );
     }
-    if (!this._config) {
-      this._pendingLastEventId = id;
-    }
-    this._driver.setLastProcessedId(id);
-  }
-
-  injectMockEvent(event: Partial<SseEvent>): void {
-    this._checkDisposed();
-    if (!event || typeof event !== 'object' || Array.isArray(event)) {
-      throw new NitroSseValidationError(
-        "[NitroSse] injectMockEvent: 'event' must be an object.",
-        'INVALID_ARGUMENT',
-        { received: event }
-      );
-    }
-    this._driver.injectMockEvent(event);
+    // The id is sent as a header. An id from the server never contains these characters.
+    this._driver.setLastProcessedId(stripHeaderBreaks(id));
   }
 
   dispose(): void {
     if (this._isDisposed) return;
     this._isDisposed = true;
     this._listeners.clear();
-    this._legacyCallback = undefined;
-    this._pendingHeaders = {};
-    this._pendingLastEventId = undefined;
+    this._onBatch = undefined;
+    this._messageTap = undefined;
+    this._droppedEventWarner.reset();
     this._unhandledErrorReporter.reset();
     this._warnedInsecureInterceptorUrl = null;
     this._driver.dispose();

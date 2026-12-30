@@ -1,47 +1,74 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
-import { createNitroSse } from './createNitroSse';
+import {
+  useEffect,
+  useRef,
+  useState,
+  useCallback,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
 import type {
   SseClient,
   SseClientOptions,
-  SseEvent,
+  SseCloseEvent,
+  SseErrorEvent,
+  SseEventReason,
+  SseHeartbeatEvent,
+  SseMessageEvent,
+  SseOpenEvent,
   SseState,
+  SseStateEvent,
   SseStats,
 } from './SseInterface';
-import type { AnyMap } from 'react-native-nitro-modules';
 import {
   devWarn,
   isDevEnvironment,
   logError,
   UnhandledSseErrorReporter,
+  WarnOncePerName,
 } from './SseConsoleLogger';
+import {
+  isDefaultEventName,
+  LIFECYCLE_NAMES,
+  toListenerName,
+} from './SseEventNames';
+import type { NitroSseClient } from './NitroSseClient';
 
 type SseEventMap = object;
 
 export interface UseNitroSseOptions<
-  TEvents extends SseEventMap = Record<string, AnyMap>,
-  TMessage = AnyMap
+  TEvents extends SseEventMap = Record<string, unknown>,
+  TMessage = unknown
 > extends SseClientOptions {
   /**
    * Whether to automatically start streaming on mount or when URL changes.
    * @default true
    */
   autoStart?: boolean;
-  /** Map of handlers for specific custom event types */
+  /**
+   * Handlers by server event name (`event: <name>`), including the names 'open', 'error', 'close',
+   * 'heartbeat' and 'state'. Unnamed events and `event: message` go to `onMessage` instead.
+   */
   events?: {
-    [K in keyof TEvents]?: (event: SseEvent<TEvents[K]>) => void;
+    [K in keyof TEvents]?: (event: SseMessageEvent<TEvents[K]>) => void;
   };
-  /** Handler for incoming message events (both default and custom events) */
-  onMessage?: (event: SseEvent<TMessage>) => void;
+  /** Handler for unnamed events and `event: message`. */
+  onMessage?: (event: SseMessageEvent<TMessage>) => void;
   /** Handler for transport or connection errors */
-  onError?: (event: SseEvent) => void;
+  onError?: (event: SseErrorEvent) => void;
   /** Handler for stream open events */
-  onOpen?: (event: SseEvent) => void;
+  onOpen?: (event: SseOpenEvent) => void;
   /** Handler for stream close events */
-  onClose?: (event: SseEvent) => void;
-  /** Handler for keep-alive heartbeat ping events */
-  onHeartbeat?: (event: SseEvent) => void;
-  /** Handler for connection state transitions */
-  onStateChange?: (state: SseState) => void;
+  onClose?: (event: SseCloseEvent) => void;
+  /**
+   * Handler for keep-alive heartbeat ping events (SSE `:` comments). Heartbeats are forwarded to JS,
+   * including to `onBatch`, only while this handler is given.
+   */
+  onHeartbeat?: (event: SseHeartbeatEvent) => void;
+  /**
+   * Handler for connection state transitions; `reason` is set for `reconnecting` and `failed`.
+   * `reconnecting` is repeated for every scheduled retry.
+   */
+  onStateChange?: (state: SseState, reason?: SseEventReason) => void;
 }
 
 export interface UseNitroSseReturn {
@@ -51,8 +78,15 @@ export interface UseNitroSseReturn {
   isReady: boolean;
   /** Current connection state */
   state: SseState;
-  /** Whether the client connection is currently running */
-  isConnected: boolean;
+  /** Why the stream entered the current `state` (`reconnecting` or `failed`); `undefined` otherwise */
+  reason: SseEventReason | undefined;
+  /**
+   * How long the client waits before the retry it scheduled last (in ms); `undefined` when none is scheduled.
+   * Start a countdown when `attempt` changes: two retries in a row can have the same delay.
+   */
+  retryDelayMs: number | undefined;
+  /** The number of the retry it scheduled last, from 1; `undefined` when none is scheduled */
+  attempt: number | undefined;
   /** Start the stream manually */
   start: () => void;
   /** Stop the stream manually */
@@ -63,18 +97,23 @@ export interface UseNitroSseReturn {
   restart: () => void;
   /** Force flush buffered events to JS */
   flush: () => void;
-  /** Update request headers */
-  updateHeaders: (headers: Record<string, string>) => void;
+  /**
+   * Replaces the static request headers; applies from the next connection attempt. Headers returned
+   * by onBeforeRequest are still merged on top. A `Last-Event-ID` key has no effect: use
+   * setLastProcessedId().
+   *
+   * The headers set here stay in effect, also for a client the hook re-creates, until the value of
+   * the `headers` option changes; from then on the option's value applies again.
+   */
+  setHeaders: (headers: Record<string, string>) => void;
   /**
    * Set the `Last-Event-ID` sent on subsequent reconnects. Only applies once `isReady` is true
-   * (before that it only logs a warning). The id is lost when the client is re-created (config change
-   * or removed header key); to resume on mount, pass `headers: { 'Last-Event-ID': savedId }`.
+   * (before that it only logs a warning). The id is lost when the client is re-created (config
+   * change); to resume on mount, pass `headers: { 'Last-Event-ID': savedId }`.
    */
   setLastProcessedId: (id: string) => void;
   /** Get connection statistics */
   getStats: () => SseStats | undefined;
-  /** Manually inject a mock event into the stream (for testing/debugging) */
-  injectMockEvent: (event: Partial<SseEvent>) => void;
 }
 
 /**
@@ -120,24 +159,58 @@ export function safeSerializeConfig(obj: unknown): string {
   }
 }
 
-/**
- * Derives the `isConnected` flag from the connection state without a native JSI call.
- * Matches the semantics of `SseClient.isConnected()`: true for 'connecting', 'open', or 'reconnecting'.
- */
-function isConnectedState(s: SseState): boolean {
-  return s === 'connecting' || s === 'open' || s === 'reconnecting';
+/** The latest `state` event: the state, why it was entered, and the scheduled retry. */
+type ConnectionState = Omit<SseStateEvent, 'type'>;
+
+/** Only an event with a reason can describe a retry, so this clears both. */
+function clearReason(prev: ConnectionState): ConnectionState {
+  return prev.reason === undefined ? prev : { state: prev.state };
 }
 
 /**
- * Automatically handles client instantiation, listener attachment, state tracking, and lifecycle disposal on unmount.
- *
- * @param options SSE configuration options, callbacks, and custom event handlers.
- * @returns State, client instance, and imperative control methods.
+ * Runs `action` on the client, then mirrors its state into React. The previous reason is dropped first, except
+ * for `failed`: `stop()` leaves a failed stream `failed`, for the same reason. A reason delivered by a state
+ * event during `action` (the Web driver can fail synchronously) is kept.
  */
-export function useNitroSse<
-  TEvents extends SseEventMap = Record<string, AnyMap>,
-  TMessage = AnyMap
->(options: UseNitroSseOptions<TEvents, TMessage>): UseNitroSseReturn {
+function syncConnection(
+  setConnection: Dispatch<SetStateAction<ConnectionState>>,
+  client: SseClient,
+  action: () => void
+): void {
+  setConnection((prev) => (prev.state === 'failed' ? prev : clearReason(prev)));
+  action();
+  const state = client.getState();
+  setConnection((prev) => (prev.state === state ? prev : { state }));
+}
+
+/**
+ * The signature of `useNitroSse`.
+ */
+export interface UseNitroSse {
+  <TEvents extends SseEventMap = Record<string, unknown>, TMessage = unknown>(
+    options: UseNitroSseOptions<TEvents, TMessage>
+  ): UseNitroSseReturn;
+}
+
+type CreateClient = (options: SseClientOptions) => SseClient;
+
+/**
+ * Binds the hook to a client factory. Each entry file passes its own, so this module imports none:
+ * a shared import of a module with `.native`/`.web` variants cannot be resolved under strict ESM.
+ */
+export function createUseNitroSse(createClient: CreateClient): UseNitroSse {
+  return function useNitroSse<
+    TEvents extends SseEventMap = Record<string, unknown>,
+    TMessage = unknown
+  >(options: UseNitroSseOptions<TEvents, TMessage>): UseNitroSseReturn {
+    return useNitroSseWith(createClient, options);
+  };
+}
+
+function useNitroSseWith<TEvents extends SseEventMap, TMessage>(
+  createClient: CreateClient,
+  options: UseNitroSseOptions<TEvents, TMessage>
+): UseNitroSseReturn {
   const isValidOptions =
     Boolean(options) && typeof options === 'object' && !Array.isArray(options);
   const safeOptions: Partial<UseNitroSseOptions<TEvents, TMessage>> =
@@ -160,6 +233,7 @@ export function useNitroSse<
     onStateChange,
     events,
     onBeforeRequest,
+    onBatch,
     ...restConfig
   } = safeOptions;
 
@@ -167,8 +241,8 @@ export function useNitroSse<
   const clientRef = useRef<SseClient | null>(null);
   const [client, setClient] = useState<SseClient | null>(null);
 
-  const [state, setState] = useState<SseState>('idle');
-  const isConnected = isConnectedState(state);
+  const [{ state, reason, retryDelayMs, attempt }, setConnection] =
+    useState<ConnectionState>({ state: 'idle' });
 
   // Validate URL presence for connection guard
   const validUrl =
@@ -177,7 +251,9 @@ export function useNitroSse<
       : null;
   const hasValidUrl = validUrl !== null;
 
-  // Keep references to latest options and guard without causing teardown
+  // Keep references to latest options and guard without causing teardown.
+  // headersRef holds the headers in effect: the `headers` option, until setHeaders() replaces them;
+  // a later change of the option's value takes over again.
   const headersRef = useRef(headers);
   const restConfigRef = useRef(restConfig);
   const hasValidUrlRef = useRef(hasValidUrl);
@@ -194,6 +270,7 @@ export function useNitroSse<
       | 'onStateChange'
       | 'events'
       | 'onBeforeRequest'
+      | 'onBatch'
     >
   >({
     onMessage,
@@ -204,41 +281,33 @@ export function useNitroSse<
     onStateChange,
     events,
     onBeforeRequest,
+    onBatch,
   });
 
+  const droppedEventWarnerRef = useRef<WarnOncePerName | null>(null);
+  const getDroppedEventWarner = useCallback((): WarnOncePerName => {
+    if (!droppedEventWarnerRef.current) {
+      droppedEventWarnerRef.current = new WarnOncePerName();
+    }
+    return droppedEventWarnerRef.current;
+  }, []);
   const lastSyncedHeadersKeyRef = useRef<string | null>(null);
   const validUrlRef = useRef<string | null>(validUrl);
-
-  // Track committed header key removals during render (React's derived state from prev render pattern)
-  // so lifecycle cleanup disposes the old client BEFORE any child passive useEffect can call restart().
-  const currentHeaderKeys =
-    headers && typeof headers === 'object' ? Object.keys(headers).sort() : [];
-  const [headerTracking, setHeaderTracking] = useState<{
-    keys: string[];
-    removalEpoch: number;
-  }>(() => ({ keys: currentHeaderKeys, removalEpoch: 0 }));
-
-  const currentKeysSet = new Set(currentHeaderKeys);
-  const hasRemovedHeaderKey = headerTracking.keys.some(
-    (k) => !currentKeysSet.has(k)
-  );
-  const headerRemovalEpoch = hasRemovedHeaderKey
-    ? headerTracking.removalEpoch + 1
-    : headerTracking.removalEpoch;
-  if (
-    hasRemovedHeaderKey ||
-    currentHeaderKeys.length !== headerTracking.keys.length ||
-    currentHeaderKeys.some((k, i) => k !== headerTracking.keys[i])
-  ) {
-    setHeaderTracking({
-      keys: currentHeaderKeys,
-      removalEpoch: headerRemovalEpoch,
-    });
-  }
+  const headersKey = safeSerializeConfig(headers);
+  // The value of the `headers` option that headersRef last took over
+  const adoptedHeadersKeyRef = useRef(headersKey);
+  // True while the last attempt to create the client threw
+  const creationFailedRef = useRef(false);
+  // True while onError / onStateChange hear about that failure: setHeaders() then only asks for a retry
+  const isReportingFailureRef = useRef(false);
+  const retryRequestedRef = useRef(false);
 
   // Synchronize options, guard, and callback references after render commit without render-phase mutation
   useEffect(() => {
-    headersRef.current = headers;
+    if (adoptedHeadersKeyRef.current !== headersKey) {
+      adoptedHeadersKeyRef.current = headersKey;
+      headersRef.current = headers;
+    }
     restConfigRef.current = restConfig;
     hasValidUrlRef.current = hasValidUrl;
     validUrlRef.current = validUrl;
@@ -251,9 +320,11 @@ export function useNitroSse<
       onStateChange,
       events,
       onBeforeRequest,
+      onBatch,
     };
   }, [
     headers,
+    headersKey,
     restConfig,
     hasValidUrl,
     validUrl,
@@ -265,22 +336,76 @@ export function useNitroSse<
     onStateChange,
     events,
     onBeforeRequest,
+    onBatch,
   ]);
 
+  const hasHeartbeat = Boolean(onHeartbeat);
   const hasBeforeRequest = Boolean(onBeforeRequest);
-  const isHeadersUndefined = headers === undefined;
+  const hasBatch = Boolean(onBatch);
   const configKey = safeSerializeConfig(restConfig);
-  const headersKey = safeSerializeConfig(headers);
 
-  const initializeClient = useCallback(
-    (url: string): SseClient | null => {
+  // One stable function: registered twice on a client, it is still called once per event
+  const forwardHeartbeat = useCallback((e: SseHeartbeatEvent) => {
+    callbacksRef.current.onHeartbeat?.(e);
+  }, []);
+
+  // Routes each message to onMessage / events[name]; reads the latest handlers on every event
+  const routeMessage = useCallback(
+    (e: SseMessageEvent) => {
+      const name = toListenerName(e.event);
+      if (isDefaultEventName(name)) {
+        try {
+          callbacksRef.current.onMessage?.(e as SseMessageEvent<TMessage>);
+        } catch (err) {
+          logError('[useNitroSse] Unhandled error in onMessage callback:', err);
+        }
+        return;
+      }
+
+      try {
+        const customEvents = callbacksRef.current.events;
+        // A key written exactly like the server's name wins; otherwise whitespace around it is ignored
+        let handler: unknown;
+        if (customEvents && typeof customEvents === 'object') {
+          const hasKey = Object.prototype.hasOwnProperty;
+          if (e.event !== undefined && hasKey.call(customEvents, e.event)) {
+            handler = customEvents[e.event as keyof TEvents];
+          } else if (name !== undefined && hasKey.call(customEvents, name)) {
+            handler = customEvents[name as keyof TEvents];
+          }
+        }
+        if (typeof handler === 'function') {
+          (handler as (event: SseMessageEvent) => void)(e);
+          return;
+        }
+        // A listener added on the returned client runs after this tap: an event it receives is not dropped
+        const liveClient = clientRef.current as NitroSseClient | null;
+        if (
+          liveClient?._hasListener(LIFECYCLE_NAMES.has(name) ? 'message' : name)
+        ) {
+          return;
+        }
+        if (!callbacksRef.current.onBatch) {
+          getDroppedEventWarner().warn(
+            name,
+            `[useNitroSse] Event "${name}" has no events handler and was dropped. Since v4 named events are no longer delivered to onMessage: add events: { '${name}': ... }.`
+          );
+        }
+      } catch (err) {
+        logError(
+          `[useNitroSse] Unhandled error in events['${name}'] callback:`,
+          err
+        );
+      }
+    },
+    [getDroppedEventWarner]
+  );
+
+  const tryCreateClient = useCallback(
+    (url: string): void => {
       let clientInstance: SseClient | null = null;
       const unhandledErrorReporter = new UnhandledSseErrorReporter();
       try {
-        clientInstance = createNitroSse();
-        clientRef.current = clientInstance;
-        setClient(clientInstance);
-
         const config: SseClientOptions = {
           ...restConfigRef.current,
           url,
@@ -288,53 +413,30 @@ export function useNitroSse<
             ? { headers: headersRef.current }
             : {}),
           onBeforeRequest: callbacksRef.current.onBeforeRequest
-            ? async () => {
-                return callbacksRef.current.onBeforeRequest!();
+            ? async (context) => {
+                return callbacksRef.current.onBeforeRequest!(context);
+              }
+            : undefined,
+          onBatch: callbacksRef.current.onBatch
+            ? (batch) => {
+                callbacksRef.current.onBatch?.(batch);
               }
             : undefined,
         };
 
-        clientInstance.setup(config);
+        clientInstance = createClient(config);
+        droppedEventWarnerRef.current?.reset();
+        clientRef.current = clientInstance;
+        creationFailedRef.current = false;
+        setClient(clientInstance);
 
-        clientInstance.addEventListener<TMessage>('message', (e) => {
-          // NOTE: onMessage receives every message event, including named ones that are also routed to
-          // events[name] below — mirrors NitroSseClient's dual dispatch (deviates from WHATWG EventSource).
-          // TODO(breaking-change): Route named events to events[name] only, together with NitroSseClient.
-          try {
-            callbacksRef.current.onMessage?.(e);
-          } catch (err) {
-            logError(
-              '[useNitroSse] Unhandled error in onMessage callback:',
-              err
-            );
-          }
-          if (e.event && e.event !== e.type) {
-            try {
-              const customEvents = callbacksRef.current.events;
-              if (
-                customEvents &&
-                typeof customEvents === 'object' &&
-                Object.prototype.hasOwnProperty.call(customEvents, e.event)
-              ) {
-                const handler = customEvents[e.event as keyof TEvents];
-                if (typeof handler === 'function') {
-                  (handler as (event: SseEvent<unknown>) => void)(e);
-                }
-              }
-            } catch (err) {
-              logError(
-                `[useNitroSse] Unhandled error in events['${e.event}'] callback:`,
-                err
-              );
-            }
-          }
-        });
+        (clientInstance as NitroSseClient)._setMessageTap(routeMessage);
 
         clientInstance.addEventListener('error', (e) => {
           if (callbacksRef.current.onError) {
             unhandledErrorReporter.reset();
             callbacksRef.current.onError(e);
-          } else if (e.type === 'error') {
+          } else if (!callbacksRef.current.onBatch) {
             unhandledErrorReporter.report('[useNitroSse]', e);
           }
         });
@@ -348,56 +450,74 @@ export function useNitroSse<
           callbacksRef.current.onClose?.(e);
         });
 
-        clientInstance.addEventListener('heartbeat', (e) => {
-          callbacksRef.current.onHeartbeat?.(e);
-        });
+        // Also registered here, not only in the effect below, so forwarding is on before start()
+        if (callbacksRef.current.onHeartbeat) {
+          clientInstance.addEventListener('heartbeat', forwardHeartbeat);
+        }
 
         clientInstance.addEventListener('state', (e) => {
-          // A server `event: state` shares this listener name (see NitroSseClient._dispatchEvents) but carries no
-          // connection state; it is still delivered via onMessage / events.state.
-          if (e.type !== 'state') return;
-          const newState = e.state ?? 'idle';
-          setState(newState);
-          callbacksRef.current.onStateChange?.(newState);
+          setConnection(e);
+          callbacksRef.current.onStateChange?.(e.state, e.reason);
         });
 
-        if (autoStart) {
-          clientInstance.start();
-        }
-        const initialState = clientInstance.getState();
-        setState(initialState);
-        return clientInstance;
+        const startedClient = clientInstance;
+        // A new client does not inherit the reason its predecessor failed for.
+        setConnection(clearReason);
+        syncConnection(setConnection, startedClient, () => {
+          if (autoStart) {
+            startedClient.start();
+          }
+        });
       } catch (e) {
         const errorMsg = e instanceof Error ? e.message : String(e);
         logError('[useNitroSse] Failed to initialize NitroSse client:', e);
         clientInstance?.dispose();
         clientRef.current = null;
+        creationFailedRef.current = true;
         setClient(null);
-        setState('failed');
+        setConnection({ state: 'failed', reason: 'invalid_config' });
+        isReportingFailureRef.current = true;
         try {
-          callbacksRef.current.onError?.({
-            type: 'error',
-            message: errorMsg,
-            statusCode: -1,
-          });
-        } catch (err) {
-          logError(
-            '[useNitroSse] Unhandled error in onError during initialization failure:',
-            err
-          );
+          try {
+            callbacksRef.current.onError?.({
+              type: 'error',
+              message: errorMsg,
+              reason: 'invalid_config',
+            });
+          } catch (err) {
+            logError(
+              '[useNitroSse] Unhandled error in onError during initialization failure:',
+              err
+            );
+          }
+          try {
+            callbacksRef.current.onStateChange?.('failed', 'invalid_config');
+          } catch (err) {
+            logError(
+              '[useNitroSse] Unhandled error in onStateChange during initialization failure:',
+              err
+            );
+          }
+        } finally {
+          // Also if console.error throws (some test setups do): a stuck flag would block every later retry
+          isReportingFailureRef.current = false;
         }
-        try {
-          callbacksRef.current.onStateChange?.('failed');
-        } catch (err) {
-          logError(
-            '[useNitroSse] Unhandled error in onStateChange during initialization failure:',
-            err
-          );
-        }
-        return null;
       }
     },
-    [autoStart]
+    [createClient, autoStart, forwardHeartbeat, routeMessage]
+  );
+
+  // Retries once if a callback of the failure set new headers. Only once: a callback that sets headers on every
+  // failure would otherwise loop forever when the headers are not the cause (for example a missing native module).
+  const initializeClient = useCallback(
+    (url: string): void => {
+      retryRequestedRef.current = false;
+      tryCreateClient(url);
+      if (retryRequestedRef.current && creationFailedRef.current) {
+        tryCreateClient(url);
+      }
+    },
+    [tryCreateClient]
   );
 
   // Instantiates the SseClient, attaches typed event listeners, applies configuration, and disposes on unmount
@@ -411,8 +531,9 @@ export function useNitroSse<
           '[useNitroSse] Missing or empty url in options. Connection will not start until a valid URL is provided.'
         );
       }
-      setState('idle');
+      setConnection({ state: 'idle' });
       clientRef.current = null;
+      creationFailedRef.current = false;
       setClient(null);
       return () => {};
     }
@@ -425,43 +546,71 @@ export function useNitroSse<
         clientRef.current = null;
         setClient(null);
       }
+      // Nothing may create a client after unmount
+      creationFailedRef.current = false;
     };
-    // Recreate client if headers becomes undefined or keys are removed to purge stale native headers
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     configKey,
     autoStart,
     hasBeforeRequest,
+    hasBatch,
     hasValidUrl,
-    isHeadersUndefined,
-    headerRemovalEpoch,
     initializeClient,
   ]);
 
-  // Synchronize value-only or additive header updates dynamically without reconnecting
+  // Listen for heartbeats only while onHeartbeat is given: the listener is what turns forwarding on
+  useEffect(() => {
+    if (!client || client.isDisposed) return;
+    if (!hasHeartbeat) {
+      // initializeClient may have attached it before onHeartbeat was removed
+      client.removeEventListener('heartbeat', forwardHeartbeat);
+      return;
+    }
+    client.addEventListener('heartbeat', forwardHeartbeat);
+    return () => {
+      if (!client.isDisposed) {
+        client.removeEventListener('heartbeat', forwardHeartbeat);
+      }
+    };
+  }, [client, hasHeartbeat, forwardHeartbeat]);
+
+  // Replace the static headers on the live client (no reconnect); `undefined` clears them. They are also kept for
+  // a client created later. If the client could not be created, new headers are a reason to try again.
+  const applyHeaders = useCallback(
+    (newHeaders: Record<string, string> | undefined) => {
+      if (clientRef.current) {
+        try {
+          clientRef.current.setHeaders(newHeaders ?? {});
+        } catch (err) {
+          logError('[useNitroSse] Failed to set headers:', err);
+          return;
+        }
+      }
+      headersRef.current = newHeaders;
+      if (isReportingFailureRef.current) {
+        retryRequestedRef.current = true;
+      } else if (creationFailedRef.current && validUrlRef.current !== null) {
+        initializeClient(validUrlRef.current);
+      }
+    },
+    [initializeClient]
+  );
+
   useEffect(() => {
     if (lastSyncedHeadersKeyRef.current === headersKey) {
       return;
     }
     lastSyncedHeadersKeyRef.current = headersKey;
-
-    const currentHeaders = headersRef.current;
-    if (clientRef.current && currentHeaders !== undefined) {
-      try {
-        clientRef.current.updateHeaders(currentHeaders);
-      } catch (err) {
-        logError('[useNitroSse] Failed to dynamically update headers:', err);
-      }
-    }
-  }, [headersKey]);
+    applyHeaders(headersRef.current);
+  }, [headersKey, applyHeaders]);
 
   // Imperative control callbacks wrapped in useCallback for stable references
   const start = useCallback(() => {
     if (clientRef.current) {
       try {
-        clientRef.current.start();
-        const s = clientRef.current.getState();
-        setState(s);
+        const current = clientRef.current;
+        syncConnection(setConnection, current, () => current.start());
       } catch (err) {
         logError('[useNitroSse] Failed to start client:', err);
       }
@@ -479,9 +628,8 @@ export function useNitroSse<
   const stop = useCallback(() => {
     if (clientRef.current) {
       try {
-        clientRef.current.stop();
-        const s = clientRef.current.getState();
-        setState(s);
+        const current = clientRef.current;
+        syncConnection(setConnection, current, () => current.stop());
       } catch (err) {
         logError('[useNitroSse] Failed to stop client:', err);
       }
@@ -495,9 +643,8 @@ export function useNitroSse<
   const restart = useCallback(() => {
     if (clientRef.current) {
       try {
-        clientRef.current.restart();
-        const s = clientRef.current.getState();
-        setState(s);
+        const current = clientRef.current;
+        syncConnection(setConnection, current, () => current.restart());
       } catch (err) {
         logError('[useNitroSse] Failed to restart client:', err);
       }
@@ -526,20 +673,6 @@ export function useNitroSse<
     }
   }, []);
 
-  const updateHeaders = useCallback((newHeaders: Record<string, string>) => {
-    if (clientRef.current) {
-      try {
-        clientRef.current.updateHeaders(newHeaders);
-      } catch (err) {
-        logError('[useNitroSse] Failed to update headers:', err);
-      }
-    } else {
-      devWarn(
-        '[useNitroSse] updateHeaders() was called before the client was initialized.'
-      );
-    }
-  }, []);
-
   const setLastProcessedId = useCallback((id: string) => {
     if (clientRef.current) {
       try {
@@ -563,32 +696,19 @@ export function useNitroSse<
     }
   }, []);
 
-  const injectMockEvent = useCallback((event: Partial<SseEvent>) => {
-    if (clientRef.current) {
-      try {
-        clientRef.current.injectMockEvent(event);
-      } catch (err) {
-        logError('[useNitroSse] Failed to inject mock event:', err);
-      }
-    } else {
-      devWarn(
-        '[useNitroSse] injectMockEvent() was called before the client was initialized.'
-      );
-    }
-  }, []);
-
   return {
     client: client ?? clientRef.current,
     isReady: Boolean(client ?? clientRef.current),
     state,
-    isConnected,
+    reason,
+    retryDelayMs,
+    attempt,
     start,
     stop,
     restart,
     flush,
-    updateHeaders,
+    setHeaders: applyHeaders,
     setLastProcessedId,
     getStats,
-    injectMockEvent,
   };
 }

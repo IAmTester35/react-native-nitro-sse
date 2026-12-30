@@ -6,8 +6,7 @@ import Network
 class SseNetworkMonitor {
     typealias NetworkChangeHandler = (
         _ isSatisfied: Bool,
-        _ interfaceChanged: Bool,
-        _ interfaceType: NWInterface.InterfaceType?
+        _ interfaceChanged: Bool
     ) -> Void
 
     private var pathMonitor: NWPathMonitor?
@@ -89,6 +88,6 @@ class SseNetworkMonitor {
             interfaceChanged = false
         }
 
-        onChange(isSatisfied, interfaceChanged, interfaceType)
+        onChange(isSatisfied, interfaceChanged)
     }
 }

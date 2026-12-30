@@ -40,12 +40,12 @@ Nitrogen updates files in `nitrogen/generated/`:
 
 The example application inside `example/` is configured to link directly against the root library source code:
 
-### Step 1: Launch Local SSE Mock Server
+### Step 1: Launch Local SSE Test Server
 The repository includes a Node.js HTTP SSE Server to test real socket streaming locally:
 
 ```bash
 yarn server
-# Server starts at http://localhost:3000/stream
+# Server starts at http://localhost:33333/events
 ```
 
 ### Step 2: Start Metro Bundler
@@ -88,7 +88,7 @@ The repository follows **Conventional Commits** (enforced automatically via Left
 ```bash
 yarn ci
 ```
-*(Executes: `yarn lint` -> `yarn typecheck` -> `yarn test` -> `yarn prepare` -> `yarn test:native` -> `yarn turbo run build:android build:ios`).*
+*(Executes: `yarn lint` -> `yarn typecheck` -> `yarn test` -> `yarn prepare` -> `yarn check:esm` -> `yarn test:native` -> `yarn turbo run build:android build:ios`).*
 
 ### Native Lint & Dead-Code Checks
 `yarn ci` runs `bash scripts/check-native.sh` automatically after `pod install`. You can also run it standalone:

@@ -1,10 +1,13 @@
-import type { HybridObject, AnyMap } from 'react-native-nitro-modules';
+import type { HybridObject } from 'react-native-nitro-modules';
 import type {
   SseConfig,
   SseStats,
   SseState,
-  SseEventType,
+  SseEventReason,
 } from './SseInterface';
+
+/** Event types native can emit. `close` is synthesized in JS, so it is not on the wire. */
+type SseEventType = 'open' | 'message' | 'error' | 'heartbeat' | 'state';
 
 /**
  * Concrete SSE event representation passed across the JSI barrier.
@@ -22,8 +25,6 @@ export interface SseEvent {
    *   `JSON.parse(event.data)` in `try/catch`.
    */
   data?: string;
-  /** The parsed JSON data, if autoParseJSON is enabled and parsing succeeds. */
-  parsedData?: AnyMap;
   /** The event ID, if provided. */
   id?: string;
   /** The event name, if provided (internal 'event' field in SSE). */
@@ -36,12 +37,23 @@ export interface SseEvent {
   retry?: number;
   /** The current connection state (only available if type is 'state'). */
   state?: SseState;
+  /**
+   * Why the stream failed or disconnected. Set on `error` events and on `state` events whose state is
+   * `reconnecting` or `failed`; `undefined` otherwise.
+   */
+  reason?: SseEventReason;
+  /** Delay before a scheduled retry in milliseconds, on its `reconnecting` state event. */
+  retryDelayMs?: number;
+  /** Number of a scheduled retry, on its `reconnecting` state event. */
+  attempt?: number;
 }
 
 export interface NitroSse
   extends HybridObject<{ ios: 'swift'; android: 'kotlin' }> {
   /**
    * Configure SSE, event callback, and optional dynamic request interceptor.
+   * Call it once per object, before anything else. Native does not check this or clean up a previous setup:
+   * only `NativeDriver` calls it, in its constructor, and the package does not export this object.
    */
   setup(
     config: SseConfig,
@@ -66,10 +78,21 @@ export interface NitroSse
   setLastProcessedId(id: string): void;
 
   /**
-   * Update HTTP headers dynamically (e.g., when token expires).
-   * These headers will be used for subsequent connection/reconnection attempts.
+   * Replaces the static request headers; applies from the next connection attempt. Headers returned
+   * by onBeforeRequest are still merged on top. A `Last-Event-ID` key has no effect: use
+   * setLastProcessedId().
    */
-  updateHeaders(headers: Record<string, string>): void;
+  setHeaders(headers: Record<string, string>): void;
+
+  /** Forward `heartbeat` events (SSE `:` comments) to JS. Off by default. Comments always reset
+   *  readTimeoutMs and count in getStats() regardless of this flag. */
+  setHeartbeatEventsEnabled(enabled: boolean): void;
+
+  /**
+   * Tells native that JS has finished with one `onEvent` batch; call exactly once per batch. Native stops
+   * reading the network while too much event data is waiting for JS, and resumes as batches are acknowledged.
+   */
+  acknowledgeBatch(): void;
 
   /**
    * Get connection statistics.
@@ -86,11 +109,6 @@ export interface NitroSse
    * This resets the connection state and attempts to reconnect immediately.
    */
   restart(): void;
-
-  /**
-   * Check if the connection is currently active.
-   */
-  isConnected(): boolean;
 
   /**
    * Get the current state of the connection.

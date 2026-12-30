@@ -43,14 +43,13 @@ export const SseBenchmarkView: React.FC = () => {
     try {
       const report: BenchmarkReport = await runSseBenchmarkMatrix(
         host,
-        ({ current, total, scenario, result }) => {
-          setStatus(`[${current}/${total}] ${scenario}`);
-          if (result) {
-            setResults((prev) => [...prev, result]);
-          }
+        // Status only: result cards render after the matrix, so they never compete with a measurement
+        ({ current, total, iteration, iterations, scenario }) => {
+          setStatus(`[${current}/${total}] Round ${iteration}/${iterations}: ${scenario}`);
         },
         { scenarios }
       );
+      setResults(report.results);
       setStatus(`Completed v${report.libraryVersion}: ${report.results.length} scenarios`);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -131,10 +130,18 @@ export const SseBenchmarkView: React.FC = () => {
               <Text style={styles.cardTitle}>{r.name}</Text>
               <View style={styles.badge}>
                 <Text style={styles.badgeText}>
-                  {r.autoParseJSON ? 'NATIVE JSON' : r.jsParseJSON ? 'JS PARSE' : 'RAW'}
+                  {r.autoParseJSON ? 'AUTO JSON' : r.jsParseJSON ? 'JS PARSE' : 'RAW'}
                 </Text>
               </View>
             </View>
+
+            {r.failedRuns ? (
+              <Text style={styles.failureText}>
+                {r.failure
+                  ? `Failed: ${r.failure}`
+                  : `${r.failedRuns} failed run(s), left out of the results`}
+              </Text>
+            ) : null}
 
             <View style={styles.grid}>
               <View style={styles.metricItem}>
@@ -147,7 +154,14 @@ export const SseBenchmarkView: React.FC = () => {
               <View style={styles.metricItem}>
                 <Text style={styles.metricLabel}>Latency (p50 / p95 / p99 / max)</Text>
                 <Text style={styles.metricValue}>
-                  {r.latency.p50Ms ?? r.latency.avgMs}ms / {r.latency.p95Ms}ms / {r.latency.p99Ms ?? r.latency.maxMs}ms / {r.latency.maxMs}ms
+                  {r.latency.p50Ms}ms / {r.latency.p95Ms}ms / {r.latency.p99Ms}ms / {r.latency.maxMs}ms
+                </Text>
+              </View>
+
+              <View style={styles.metricItem}>
+                <Text style={styles.metricLabel}>Startup (TTFB / open / first event)</Text>
+                <Text style={styles.metricValue}>
+                  {r.startup.timeToFirstByteMs ?? '-'}ms / {r.startup.openMs ?? '-'}ms / {r.startup.firstEventMs ?? '-'}ms
                 </Text>
               </View>
 
@@ -312,6 +326,11 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: '#F3F4F6',
     paddingBottom: 8,
+  },
+  failureText: {
+    fontSize: 12,
+    color: '#b91c1c',
+    marginBottom: 8,
   },
   cardTitle: {
     fontSize: 13,

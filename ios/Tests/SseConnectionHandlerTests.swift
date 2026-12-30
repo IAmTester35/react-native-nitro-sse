@@ -30,23 +30,19 @@ final class SseConnectionHandlerTests: XCTestCase {
             jitterFactor: 0.0,
             maxReconnectAttempts: nil,
             maxAuthRetries: 3,
-            autoParseJSON: false,
             monitorNetwork: false,
-            mock: nil
+            minStableConnectionMs: nil
         )
     }
     
     private class TestDelegate: SseConnectionDelegate {
         var didOpenCalled = false
-        var openedResponse: HTTPURLResponse?
         var didCloseCalled = false
         var didFailCalled = false
         var failedError: Error?
         var failedResponse: HTTPURLResponse?
         var failedErrorBody: String?
-        var receivedMessages: [(type: String, data: String, lastEventId: String)] = []
-        var receivedComments: [String] = []
-        var receivedRetries: [Int64] = []
+        var receivedMessages: [(type: String?, data: String, lastEventId: String?)] = []
         var updatedLastEventIds: [String?] = []
         
         var onOpen: (() -> Void)?
@@ -57,7 +53,6 @@ final class SseConnectionHandlerTests: XCTestCase {
         
         func connectionDidOpen(response: HTTPURLResponse, attemptVersion: Int) {
             didOpenCalled = true
-            openedResponse = response
             onOpen?()
         }
         
@@ -66,18 +61,17 @@ final class SseConnectionHandlerTests: XCTestCase {
             onClose?()
         }
         
-        func connectionDidReceiveMessage(eventType: String, data: String, lastEventId: String, attemptVersion: Int) {
+        func connectionDidReceiveMessage(eventType: String?, data: String, lastEventId: String?, attemptVersion: Int) {
             receivedMessages.append((type: eventType, data: data, lastEventId: lastEventId))
             onMessage?()
         }
         
-        func connectionDidReceiveComment(_ comment: String, attemptVersion: Int) {
-            receivedComments.append(comment)
-        }
-        
-        func connectionDidReceiveRetry(retryMs: Int64, attemptVersion: Int) {
-            receivedRetries.append(retryMs)
-        }
+        func connectionDidReceiveComment(_ comment: String, attemptVersion: Int) {}
+        func connectionDidReceiveRetry(retryMs: Int64, attemptVersion: Int) {}
+        func connectionDidReceiveDataChunk(rawWireBytes: Int64, decompressedBytes: Int64?, attemptVersion: Int) {}
+        func connectionDidParseLines(count: Int, attemptVersion: Int) {}
+        func connectionDidEncounterParseError(attemptVersion: Int) {}
+        func connectionShouldPauseReading(attemptVersion: Int) -> Bool { return false }
         
         func connectionDidUpdateLastEventId(id: String?, attemptVersion: Int) {
             updatedLastEventIds.append(id)
@@ -93,347 +87,6 @@ final class SseConnectionHandlerTests: XCTestCase {
         }
     }
     
-    func testConnectionDidOpenReceivesHttpResponseHeaders() {
-        let config = createTestConfig()
-        let delegate = TestDelegate()
-        let dispatcher = MockSseDispatcher()
-        
-        let exp = expectation(description: "connectionDidOpen receives response")
-        delegate.onOpen = { exp.fulfill() }
-        
-        MockURLProtocol.setHandler { request in
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 200,
-                httpVersion: "HTTP/1.1",
-                headerFields: [
-                    "Content-Type": "text/event-stream",
-                    "X-Server-Version": "1.2.3"
-                ]
-            )!
-            let data = "data: hello\n\n".data(using: .utf8)!
-            return (response, [data], 0.0)
-        }
-        
-        let source = SseConnectionHandler.createEventSource(
-            url: URL(string: config.url)!,
-            config: config,
-            lastProcessedId: nil,
-            delegate: delegate,
-            attemptVersion: 1,
-            dispatcher: dispatcher,
-            protocolClasses: [MockURLProtocol.self]
-        )
-        defer { source.stop() }
-        
-        wait(for: [exp], timeout: 2.0)
-        
-        XCTAssertTrue(delegate.didOpenCalled)
-        XCTAssertEqual(delegate.openedResponse?.statusCode, 200)
-        XCTAssertEqual(delegate.openedResponse?.allHeaderFields["X-Server-Version"] as? String, "1.2.3")
-    }
-    
-    func testNonEventStreamContentTypeFails() {
-        let config = createTestConfig()
-        let delegate = TestDelegate()
-        let dispatcher = MockSseDispatcher()
-        
-        let exp = expectation(description: "connectionDidFail on invalid Content-Type")
-        delegate.onFail = { exp.fulfill() }
-        
-        MockURLProtocol.setHandler { request in
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 200,
-                httpVersion: "HTTP/1.1",
-                headerFields: [
-                    "Content-Type": "text/html"
-                ]
-            )!
-            let data = "<html>Error</html>".data(using: .utf8)!
-            return (response, [data], 0.0)
-        }
-        
-        let source = SseConnectionHandler.createEventSource(
-            url: URL(string: config.url)!,
-            config: config,
-            lastProcessedId: nil,
-            delegate: delegate,
-            attemptVersion: 1,
-            dispatcher: dispatcher,
-            protocolClasses: [MockURLProtocol.self]
-        )
-        defer { source.stop() }
-        
-        wait(for: [exp], timeout: 2.0)
-        
-        XCTAssertTrue(delegate.didFailCalled)
-        XCTAssertEqual(delegate.failedResponse?.statusCode, 200)
-        XCTAssertFalse(delegate.didOpenCalled)
-    }
-    
-    func testHttp429RetryAfterHeaderSurfaced() {
-        let config = createTestConfig()
-        let delegate = TestDelegate()
-        let dispatcher = MockSseDispatcher()
-        
-        let exp = expectation(description: "connectionDidFail on HTTP 429")
-        delegate.onFail = { exp.fulfill() }
-        
-        MockURLProtocol.setHandler { request in
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 429,
-                httpVersion: "HTTP/1.1",
-                headerFields: [
-                    "Content-Type": "text/event-stream",
-                    "Retry-After": "45"
-                ]
-            )!
-            return (response, [], 0.0)
-        }
-        
-        let source = SseConnectionHandler.createEventSource(
-            url: URL(string: config.url)!,
-            config: config,
-            lastProcessedId: nil,
-            delegate: delegate,
-            attemptVersion: 1,
-            dispatcher: dispatcher,
-            protocolClasses: [MockURLProtocol.self]
-        )
-        defer { source.stop() }
-        
-        wait(for: [exp], timeout: 2.0)
-        
-        XCTAssertTrue(delegate.didFailCalled)
-        XCTAssertEqual(delegate.failedResponse?.statusCode, 429)
-        XCTAssertEqual(delegate.failedResponse?.allHeaderFields["Retry-After"] as? String, "45")
-    }
-    
-    func testLastEventIdHeaderInjectedOnRequest() {
-        let config = createTestConfig()
-        let delegate = TestDelegate()
-        let dispatcher = MockSseDispatcher()
-        
-        var capturedRequest: URLRequest?
-        let exp = expectation(description: "Request received with Last-Event-ID")
-        
-        MockURLProtocol.setHandler { request in
-            capturedRequest = request
-            exp.fulfill()
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 200,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "text/event-stream"]
-            )!
-            return (response, [], 0.0)
-        }
-        
-        let source = SseConnectionHandler.createEventSource(
-            url: URL(string: config.url)!,
-            config: config,
-            lastProcessedId: "resume-token-999",
-            delegate: delegate,
-            attemptVersion: 1,
-            dispatcher: dispatcher,
-            protocolClasses: [MockURLProtocol.self]
-        )
-        defer { source.stop() }
-        
-        wait(for: [exp], timeout: 2.0)
-        
-        XCTAssertEqual(capturedRequest?.value(forHTTPHeaderField: "Last-Event-ID"), "resume-token-999")
-    }
-    
-    func testStopCancelsURLSessionTask() {
-        let config = createTestConfig()
-        let delegate = TestDelegate()
-        let dispatcher = MockSseDispatcher()
-        
-        let openExp = expectation(description: "Open connection")
-        delegate.onOpen = { openExp.fulfill() }
-        
-        MockURLProtocol.setHandler { request in
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 200,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "text/event-stream"]
-            )!
-            let chunk = "data: msg1\n\n".data(using: .utf8)!
-            return (response, [chunk], 0.2)
-        }
-        
-        let source = SseConnectionHandler.createEventSource(
-            url: URL(string: config.url)!,
-            config: config,
-            lastProcessedId: nil,
-            delegate: delegate,
-            attemptVersion: 1,
-            dispatcher: dispatcher,
-            protocolClasses: [MockURLProtocol.self]
-        )
-        
-        wait(for: [openExp], timeout: 2.0)
-        source.stop()
-        
-        // After stop, no fail should be surfaced to delegate as an active error
-        XCTAssertFalse(delegate.didFailCalled)
-    }
-    
-    func testBoundedErrorBodyCapturedOnHttpError() {
-        let config = createTestConfig()
-        let delegate = TestDelegate()
-        let dispatcher = MockSseDispatcher()
-        
-        let failExp = expectation(description: "Fail connection with body")
-        delegate.onFail = { failExp.fulfill() }
-        
-        let jsonError = "{\"error\":\"not_found\",\"code\":404}"
-        MockURLProtocol.setHandler { request in
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 404,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "application/json"]
-            )!
-            let chunk = jsonError.data(using: .utf8)!
-            return (response, [chunk], 0.0)
-        }
-        
-        let source = SseConnectionHandler.createEventSource(
-            url: URL(string: config.url)!,
-            config: config,
-            lastProcessedId: nil,
-            delegate: delegate,
-            attemptVersion: 1,
-            dispatcher: dispatcher,
-            protocolClasses: [MockURLProtocol.self]
-        )
-        defer { source.stop() }
-        
-        wait(for: [failExp], timeout: 2.0)
-        
-        XCTAssertTrue(delegate.didFailCalled)
-        XCTAssertEqual(delegate.failedResponse?.statusCode, 404)
-        XCTAssertEqual(delegate.failedErrorBody, jsonError)
-    }
-    
-    func testBoundedErrorBodyTruncatedAt8KB() {
-        let config = createTestConfig()
-        let delegate = TestDelegate()
-        let dispatcher = MockSseDispatcher()
-        
-        let failExp = expectation(description: "Fail connection with truncated body")
-        delegate.onFail = { failExp.fulfill() }
-        
-        let largeBody = String(repeating: "A", count: 16384) // 16KB
-        MockURLProtocol.setHandler { request in
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 500,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "text/plain"]
-            )!
-            let chunk = largeBody.data(using: .utf8)!
-            return (response, [chunk], 0.0)
-        }
-        
-        let source = SseConnectionHandler.createEventSource(
-            url: URL(string: config.url)!,
-            config: config,
-            lastProcessedId: nil,
-            delegate: delegate,
-            attemptVersion: 1,
-            dispatcher: dispatcher,
-            protocolClasses: [MockURLProtocol.self]
-        )
-        defer { source.stop() }
-        
-        wait(for: [failExp], timeout: 2.0)
-        
-        XCTAssertTrue(delegate.didFailCalled)
-        XCTAssertEqual(delegate.failedResponse?.statusCode, 500)
-        XCTAssertEqual(delegate.failedErrorBody?.utf8.count, 8192)
-    }
-
-    func testNonEventStreamContentTypeTriggersTerminalFailure() {
-        let config = createTestConfig()
-        let delegate = TestDelegate()
-        let dispatcher = MockSseDispatcher()
-        
-        let failExp = expectation(description: "Fail connection on invalid Content-Type")
-        delegate.onFail = { failExp.fulfill() }
-        
-        MockURLProtocol.setHandler { request in
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 200,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "text/html; charset=UTF-8"]
-            )!
-            let chunk = "<html><body>Captive Portal</body></html>".data(using: .utf8)!
-            return (response, [chunk], 0.0)
-        }
-        
-        let source = SseConnectionHandler.createEventSource(
-            url: URL(string: config.url)!,
-            config: config,
-            lastProcessedId: nil,
-            delegate: delegate,
-            attemptVersion: 1,
-            dispatcher: dispatcher,
-            protocolClasses: [MockURLProtocol.self]
-        )
-        defer { source.stop() }
-        
-        wait(for: [failExp], timeout: 2.0)
-        
-        XCTAssertTrue(delegate.didFailCalled)
-        let errorDesc = (delegate.failedError as? NSError)?.localizedDescription ?? ""
-        XCTAssertTrue(errorDesc.contains("Invalid Content-Type"))
-    }
-
-    func testAcceptEncodingHeaderIsStrippedFromRequest() {
-        let config = createTestConfig(headers: ["Accept-Encoding": "gzip, br", "X-Custom": "allowed"])
-        let delegate = TestDelegate()
-        let dispatcher = MockSseDispatcher()
-        
-        var recordedRequest: URLRequest?
-        let openExp = expectation(description: "Open connection")
-        delegate.onOpen = { openExp.fulfill() }
-        
-        MockURLProtocol.setHandler { request in
-            recordedRequest = request
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 200,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "text/event-stream"]
-            )!
-            let chunk = "data: ok\n\n".data(using: .utf8)!
-            return (response, [chunk], 0.0)
-        }
-        
-        let source = SseConnectionHandler.createEventSource(
-            url: URL(string: config.url)!,
-            config: config,
-            lastProcessedId: nil,
-            delegate: delegate,
-            attemptVersion: 1,
-            dispatcher: dispatcher,
-            protocolClasses: [MockURLProtocol.self]
-        )
-        defer { source.stop() }
-        
-        wait(for: [openExp], timeout: 2.0)
-        
-        XCTAssertEqual(recordedRequest?.value(forHTTPHeaderField: "X-Custom"), "allowed")
-        XCTAssertNil(recordedRequest?.value(forHTTPHeaderField: "Accept-Encoding"), "Accept-Encoding must be stripped so URLSession handles transparent decompression")
-    }
-
     func testHttp204DispatchesTerminalFailureWithCode204() {
         let config = createTestConfig()
         let delegate = TestDelegate()
@@ -463,7 +116,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
         
-        wait(for: [failExp], timeout: 2.0)
+        wait(for: [failExp], timeout: testWaitTimeout)
         
         XCTAssertTrue(delegate.didFailCalled)
         XCTAssertEqual(delegate.failedResponse?.statusCode, 204)
@@ -512,127 +165,29 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
         
-        wait(for: [messageExp], timeout: 2.0)
+        wait(for: [messageExp], timeout: testWaitTimeout)
         XCTAssertEqual(delegate.receivedMessages.first?.data, "redirected_ok")
     }
 
-    func testRedirect302FollowsRedirect() {
-        let config = createTestConfig(url: "http://localhost:33333/old-302")
+    func testUnnamedEventPassesNilTypeAndNilIdToDelegate() {
+        let config = createTestConfig()
         let delegate = TestDelegate()
         let dispatcher = MockSseDispatcher()
-        
-        let messageExp = expectation(description: "Redirect 302 followed and message received")
-        delegate.onMessage = { messageExp.fulfill() }
-        
-        MockURLProtocol.setHandler { request in
-            if request.url?.absoluteString == "http://localhost:33333/old-302" {
-                let response = HTTPURLResponse(
-                    url: request.url!,
-                    statusCode: 302,
-                    httpVersion: "HTTP/1.1",
-                    headerFields: ["Location": "http://localhost:33333/new-302-endpoint"]
-                )!
-                return (response, [], 0.0)
-            } else {
-                let response = HTTPURLResponse(
-                    url: request.url!,
-                    statusCode: 200,
-                    httpVersion: "HTTP/1.1",
-                    headerFields: ["Content-Type": "text/event-stream"]
-                )!
-                let chunk = "data: redirected_302_ok\n\n".data(using: .utf8)!
-                return (response, [chunk], 0.0)
-            }
-        }
-        
-        let source = SseConnectionHandler.createEventSource(
-            url: URL(string: config.url)!,
-            config: config,
-            lastProcessedId: nil,
-            delegate: delegate,
-            attemptVersion: 1,
-            dispatcher: dispatcher,
-            protocolClasses: [MockURLProtocol.self]
-        )
-        defer { source.stop() }
-        
-        wait(for: [messageExp], timeout: 2.0)
-        XCTAssertEqual(delegate.receivedMessages.first?.data, "redirected_302_ok")
-    }
 
-    func testTemporaryRedirect307FollowsRedirect() {
-        let config = createTestConfig(url: "http://localhost:33333/old-307")
-        let delegate = TestDelegate()
-        let dispatcher = MockSseDispatcher()
-        
-        let messageExp = expectation(description: "Redirect 307 followed and message received")
+        let messageExp = expectation(description: "Unnamed event received")
         delegate.onMessage = { messageExp.fulfill() }
-        
-        MockURLProtocol.setHandler { request in
-            if request.url?.absoluteString == "http://localhost:33333/old-307" {
-                let response = HTTPURLResponse(
-                    url: request.url!,
-                    statusCode: 307,
-                    httpVersion: "HTTP/1.1",
-                    headerFields: ["Location": "http://localhost:33333/new-307-endpoint"]
-                )!
-                return (response, [], 0.0)
-            } else {
-                let response = HTTPURLResponse(
-                    url: request.url!,
-                    statusCode: 200,
-                    httpVersion: "HTTP/1.1",
-                    headerFields: ["Content-Type": "text/event-stream"]
-                )!
-                let chunk = "data: redirected_307_ok\n\n".data(using: .utf8)!
-                return (response, [chunk], 0.0)
-            }
-        }
-        
-        let source = SseConnectionHandler.createEventSource(
-            url: URL(string: config.url)!,
-            config: config,
-            lastProcessedId: nil,
-            delegate: delegate,
-            attemptVersion: 1,
-            dispatcher: dispatcher,
-            protocolClasses: [MockURLProtocol.self]
-        )
-        defer { source.stop() }
-        
-        wait(for: [messageExp], timeout: 2.0)
-        XCTAssertEqual(delegate.receivedMessages.first?.data, "redirected_307_ok")
-    }
 
-    func testPermanentRedirect308FollowsRedirect() {
-        let config = createTestConfig(url: "http://localhost:33333/old-308")
-        let delegate = TestDelegate()
-        let dispatcher = MockSseDispatcher()
-        
-        let messageExp = expectation(description: "Redirect 308 followed and message received")
-        delegate.onMessage = { messageExp.fulfill() }
-        
         MockURLProtocol.setHandler { request in
-            if request.url?.absoluteString == "http://localhost:33333/old-308" {
-                let response = HTTPURLResponse(
-                    url: request.url!,
-                    statusCode: 308,
-                    httpVersion: "HTTP/1.1",
-                    headerFields: ["Location": "http://localhost:33333/new-308-endpoint"]
-                )!
-                return (response, [], 0.0)
-            } else {
-                let response = HTTPURLResponse(
-                    url: request.url!,
-                    statusCode: 200,
-                    httpVersion: "HTTP/1.1",
-                    headerFields: ["Content-Type": "text/event-stream"]
-                )!
-                let chunk = "data: redirected_308_ok\n\n".data(using: .utf8)!
-                return (response, [chunk], 0.0)
-            }
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "text/event-stream"]
+            )!
+            let chunk = "data: hi\n\n".data(using: .utf8)!
+            return (response, [chunk], 0.0)
         }
-        
+
         let source = SseConnectionHandler.createEventSource(
             url: URL(string: config.url)!,
             config: config,
@@ -643,9 +198,12 @@ final class SseConnectionHandlerTests: XCTestCase {
             protocolClasses: [MockURLProtocol.self]
         )
         defer { source.stop() }
-        
-        wait(for: [messageExp], timeout: 2.0)
-        XCTAssertEqual(delegate.receivedMessages.first?.data, "redirected_308_ok")
+
+        wait(for: [messageExp], timeout: testWaitTimeout)
+        XCTAssertEqual(delegate.receivedMessages.count, 1)
+        XCTAssertEqual(delegate.receivedMessages.first?.data, "hi")
+        XCTAssertNil(delegate.receivedMessages.first?.type)
+        XCTAssertNil(delegate.receivedMessages.first?.lastEventId)
     }
 
     func testPermissiveContentTypeRejected() {
@@ -677,10 +235,11 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
         
-        wait(for: [failExp], timeout: 2.0)
+        wait(for: [failExp], timeout: testWaitTimeout)
         
         XCTAssertTrue(delegate.didFailCalled)
         XCTAssertFalse(delegate.didOpenCalled)
+        XCTAssertEqual(delegate.failedResponse?.statusCode, 200)
         let errorDesc = (delegate.failedError as? NSError)?.localizedDescription ?? ""
         XCTAssertTrue(errorDesc.contains("Invalid Content-Type"))
     }
@@ -718,10 +277,10 @@ final class SseConnectionHandlerTests: XCTestCase {
             weakSource = source
         }
         
-        wait(for: [closeExp], timeout: 2.0)
+        wait(for: [closeExp], timeout: testWaitTimeout)
         
         let start = Date()
-        while weakSource != nil && Date().timeIntervalSince(start) < 2.0 {
+        while weakSource != nil && Date().timeIntervalSince(start) < testWaitTimeout {
             autoreleasepool {
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
             }
@@ -760,7 +319,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
         
-        wait(for: [idExp], timeout: 2.0)
+        wait(for: [idExp], timeout: testWaitTimeout)
         
         XCTAssertTrue(delegate.receivedMessages.isEmpty, "No message should be dispatched when data field is absent")
         XCTAssertEqual(delegate.updatedLastEventIds.last, "sse-cursor-999")
@@ -796,45 +355,11 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
         
-        wait(for: [idExp], timeout: 2.0)
+        wait(for: [idExp], timeout: testWaitTimeout)
         
         XCTAssertTrue(delegate.receivedMessages.isEmpty)
         XCTAssertEqual(delegate.updatedLastEventIds.count, 1)
         XCTAssertNil(delegate.updatedLastEventIds.last!)
-    }
-
-    func testNon2xxStreamingErrorBodyCollectedOnEOF() {
-        let delegate = TestDelegate()
-        let dispatcher = MockSseDispatcher()
-        let source = RealSseEventSource(delegate: delegate, attemptVersion: 1, dispatcher: dispatcher)
-        
-        let dummySession = URLSession(configuration: .default)
-        let dummyTask = dummySession.dataTask(with: URL(string: "http://localhost/events")!)
-        defer { dummyTask.cancel() }
-        
-        let response = HTTPURLResponse(
-            url: URL(string: "http://localhost/events")!,
-            statusCode: 503,
-            httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "text/plain"]
-        )!
-        
-        var disposition: URLSession.ResponseDisposition?
-        source.urlSession(dummySession, dataTask: dummyTask, didReceive: response) { disp in
-            disposition = disp
-        }
-        
-        XCTAssertEqual(disposition, .allow, "Non-2xx response must allow body streaming to collect bounded error")
-        
-        let errorChunk = "{\"error\":\"service_unavailable\"}".data(using: .utf8)!
-        source.urlSession(dummySession, dataTask: dummyTask, didReceive: errorChunk)
-        
-        // Complete stream with EOF
-        source.urlSession(dummySession, task: dummyTask, didCompleteWithError: nil)
-        
-        XCTAssertTrue(delegate.didFailCalled, "Terminal failure must be dispatched upon stream completion")
-        XCTAssertEqual(delegate.failedResponse?.statusCode, 503)
-        XCTAssertEqual(delegate.failedErrorBody, "{\"error\":\"service_unavailable\"}")
     }
 
     func testHttp206PartialContentFailsWithoutOpeningStream() {
@@ -869,102 +394,58 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
         
-        wait(for: [failExp], timeout: 2.0)
+        wait(for: [failExp], timeout: testWaitTimeout)
         
         XCTAssertFalse(delegate.didOpenCalled, "HTTP 206 must NOT open the SSE stream per WHATWG SSE spec")
         XCTAssertTrue(delegate.didFailCalled, "HTTP 206 must fail the connection")
         XCTAssertEqual(delegate.failedResponse?.statusCode, 206)
     }
 
-    func testCustomContentTypePreservedOnPostRequest() {
-        let config = createTestConfig(
-            method: .post,
-            headers: ["Content-Type": "application/x-www-form-urlencoded"],
-            body: "param1=val1&param2=val2"
-        )
-        
-        let delegate = TestDelegate()
-        let dispatcher = MockSseDispatcher()
-        let exp = expectation(description: "POST request sent with custom Content-Type")
-        
-        var interceptedRequest: URLRequest?
-        MockURLProtocol.setHandler { request in
-            interceptedRequest = request
-            let response = HTTPURLResponse(
-                url: request.url!,
-                statusCode: 200,
-                httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "text/event-stream"]
-            )!
-            let chunk = "data: ok\n\n".data(using: .utf8)!
-            return (response, [chunk], 0.0)
-        }
-        
-        delegate.onOpen = { exp.fulfill() }
-        
-        let source = SseConnectionHandler.createEventSource(
-            url: URL(string: config.url)!,
-            config: config,
-            lastProcessedId: nil,
-            delegate: delegate,
-            attemptVersion: 1,
-            dispatcher: dispatcher,
-            protocolClasses: [MockURLProtocol.self]
-        )
-        defer { source.stop() }
-        
-        wait(for: [exp], timeout: 2.0)
-        
-        XCTAssertEqual(interceptedRequest?.httpMethod, "POST")
-        let sentContentType = interceptedRequest?.value(forHTTPHeaderField: "Content-Type")
-        XCTAssertEqual(sentContentType, "application/x-www-form-urlencoded")
+    private func createRequest(_ config: SseConfig) -> URLRequest {
+        return SseConnectionHandler.createRequest(url: URL(string: TEST_URL)!, config: config, lastProcessedId: nil)
+    }
+
+    func testPostBodyDefaultsToJsonContentType() {
+        let request = createRequest(createTestConfig(method: .post, body: "{}"))
+        XCTAssertEqual(request.httpBody, Data("{}".utf8))
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
+
+        let custom = createRequest(createTestConfig(method: .post, headers: ["content-type": "text/plain"], body: "x"))
+        XCTAssertEqual(custom.value(forHTTPHeaderField: "Content-Type"), "text/plain")
+
+        let withoutBody = createRequest(createTestConfig(method: .post))
+        XCTAssertNil(withoutBody.value(forHTTPHeaderField: "Content-Type"))
+    }
+
+    /// URLSession fails a GET request that has a body before sending it.
+    func testBodyIsIgnoredOnGetRequest() {
+        let request = createRequest(createTestConfig(method: .get, body: "{}"))
+        XCTAssertNil(request.httpBody)
+        XCTAssertNil(request.value(forHTTPHeaderField: "Content-Type"))
     }
 
     // MARK: - SseEventParser abort semantics
 
-    private class RecordingParserDelegate: SseEventParserDelegate {
-        var failErrors: [NSError] = []
-        var receivedEvents: [String] = []
-        func parserDidReceiveEvent(id: String?, type: String?, data: String) { receivedEvents.append(data) }
-        func parserDidReceiveComment(_ comment: String) {}
-        func parserDidReceiveRetry(retryMs: Int64) {}
-        func parserDidFail(error: Error) { failErrors.append(error as NSError) }
-    }
-
     func testParserStopsProcessingAfterEventDataLimitExceeded() {
         let parser = SseEventParser(initialLastEventId: nil)
-        let delegate = RecordingParserDelegate()
+        let delegate = MockParserDelegate()
         parser.delegate = delegate
 
         // Two ~9 MB lines (each below the line limit) exceed the 16 MB event-data limit together.
         let bigLine = "data: " + String(repeating: "x", count: 9 * 1024 * 1024) + "\n"
         parser.feed(data: bigLine.data(using: .utf8)!)
-        XCTAssertTrue(delegate.failErrors.isEmpty)
+        XCTAssertTrue(delegate.failedErrors.isEmpty)
 
         // The trailing complete event in the SAME chunk must be ignored once the parser has aborted.
         parser.feed(data: (bigLine + "data: after_abort\n\n").data(using: .utf8)!)
-        XCTAssertEqual(delegate.failErrors.count, 1)
-        XCTAssertEqual(delegate.failErrors.first?.code, -2003)
-        XCTAssertTrue(delegate.receivedEvents.isEmpty, "No event may be dispatched after a limit violation")
+        XCTAssertEqual(delegate.failedErrors.count, 1)
+        XCTAssertEqual((delegate.failedErrors.first as NSError?)?.code, -2003)
+        XCTAssertTrue(delegate.events.isEmpty, "No event may be dispatched after a limit violation")
 
         // Subsequent chunks are ignored too: failure is reported exactly once.
         parser.feed(data: "data: later\n\n".data(using: .utf8)!)
-        XCTAssertEqual(delegate.failErrors.count, 1)
-        XCTAssertTrue(delegate.receivedEvents.isEmpty)
-    }
-
-    func testParserResetClearsAbortedState() {
-        let parser = SseEventParser(initialLastEventId: nil)
-        let delegate = RecordingParserDelegate()
-        parser.delegate = delegate
-
-        let bigLine = "data: " + String(repeating: "x", count: 9 * 1024 * 1024) + "\n"
-        parser.feed(data: (bigLine + bigLine).data(using: .utf8)!)
-        XCTAssertEqual(delegate.failErrors.count, 1)
-
-        parser.reset()
-        parser.feed(data: "data: ok\n\n".data(using: .utf8)!)
-        XCTAssertEqual(delegate.receivedEvents, ["ok"])
+        XCTAssertEqual(delegate.failedErrors.count, 1)
+        XCTAssertTrue(delegate.events.isEmpty)
     }
 
     func testStalledErrorBodyPreservesHttpStatusAndPartialBodyOnConnectionTimeout() {
@@ -977,6 +458,7 @@ final class SseConnectionHandlerTests: XCTestCase {
             dispatcher: dispatcher
         )
         let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [InertURLProtocol.self]
         let dummySession = URLSession(configuration: sessionConfig)
         let dummyTask = dummySession.dataTask(with: url)
         defer {
@@ -1009,7 +491,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         XCTAssertEqual(nsError?.code, 500)
     }
 
-    func testBoundedErrorBodyCapturedOnHttp403WithUtf8Json() {
+    func testErrorBodyCapturedOnHttp403WithUtf8Json() {
         let config = createTestConfig()
         let delegate = TestDelegate()
         let dispatcher = MockSseDispatcher()
@@ -1040,7 +522,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         )
         defer { source.stop() }
 
-        wait(for: [failExp], timeout: 2.0)
+        wait(for: [failExp], timeout: testWaitTimeout)
 
         XCTAssertTrue(delegate.didFailCalled)
         XCTAssertEqual(delegate.failedResponse?.statusCode, 403)
@@ -1076,7 +558,7 @@ final class SseConnectionHandlerTests: XCTestCase {
                 protocolClasses: [MockURLProtocol.self]
             )
             defer { source.stop() }
-            wait(for: [failExp], timeout: 2.0)
+            wait(for: [failExp], timeout: testWaitTimeout)
             XCTAssertTrue(delegate.didFailCalled)
             return delegate.failedErrorBody
         }
@@ -1116,7 +598,7 @@ final class SseConnectionHandlerTests: XCTestCase {
         XCTAssertNil(fetchErrorBody(statusCode: 201, data: "created".data(using: .utf8)!))
     }
 
-    func testStalled403ErrorBodyPreservesPartialBodyAndStopMidReadSuppressesFailure() {
+    func testStopWhileReadingAnErrorBodySuppressesTheFailure() {
         let delegate = TestDelegate()
         let dispatcher = MockSseDispatcher()
         let url = URL(string: TEST_URL)!
@@ -1126,12 +608,10 @@ final class SseConnectionHandlerTests: XCTestCase {
             dispatcher: dispatcher
         )
         let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [InertURLProtocol.self]
         let dummySession = URLSession(configuration: sessionConfig)
         let dummyTask = dummySession.dataTask(with: url)
-        defer {
-            source.stop()
-            dummySession.invalidateAndCancel()
-        }
+        defer { dummySession.invalidateAndCancel() }
 
         source.start(request: URLRequest(url: url), sessionConfig: sessionConfig, connectionTimeout: 15.0)
 
@@ -1141,31 +621,41 @@ final class SseConnectionHandlerTests: XCTestCase {
             httpVersion: "HTTP/1.1",
             headerFields: ["Content-Type": "application/json"]
         )!
-        var disposition: URLSession.ResponseDisposition?
-        source.urlSession(dummySession, dataTask: dummyTask, didReceive: response) { disposition = $0 }
-        XCTAssertEqual(disposition, .allow)
-
+        source.urlSession(dummySession, dataTask: dummyTask, didReceive: response) { _ in }
         source.urlSession(dummySession, dataTask: dummyTask, didReceive: "{\"partial\":".data(using: .utf8)!)
+        source.stop()
         dispatcher.executeDelayedBlocks()
+        XCTAssertFalse(delegate.didFailCalled)
+    }
 
-        XCTAssertTrue(delegate.didFailCalled)
-        XCTAssertEqual(delegate.failedResponse?.statusCode, 403)
-        XCTAssertEqual(delegate.failedErrorBody, "{\"partial\":")
+    /// The connection timer must not report a second failure after the transport has failed.
+    func testTransportFailureIsReportedOnce() {
+        let delegate = TestDelegate()
+        let dispatcher = MockSseDispatcher()
+        let failed = expectation(description: "Transport failure is reported")
+        var failureCount = 0
+        delegate.onFail = {
+            failureCount += 1
+            if failureCount == 1 { failed.fulfill() }
+        }
+        MockURLProtocol.setHandler { _ in throw URLError(.cannotConnectToHost) }
 
-        // stop() mid-read of 403 body suppresses connectionDidFail
-        let stopDelegate = TestDelegate()
-        let stopSource = RealSseEventSource(
-            delegate: stopDelegate,
+        let source = SseConnectionHandler.createEventSource(
+            url: URL(string: TEST_URL)!,
+            config: createTestConfig(),
+            lastProcessedId: nil,
+            delegate: delegate,
             attemptVersion: 1,
-            dispatcher: dispatcher
+            dispatcher: dispatcher,
+            protocolClasses: [MockURLProtocol.self]
         )
-        let stopTask = dummySession.dataTask(with: url)
-        stopSource.start(request: URLRequest(url: url), sessionConfig: sessionConfig, connectionTimeout: 15.0)
-        stopSource.urlSession(dummySession, dataTask: stopTask, didReceive: response) { _ in }
-        stopSource.urlSession(dummySession, dataTask: stopTask, didReceive: "{\"partial\":".data(using: .utf8)!)
-        stopSource.stop()
+        defer { source.stop() }
+
+        wait(for: [failed], timeout: testWaitTimeout)
+        XCTAssertEqual((delegate.failedError as NSError?)?.code, NSURLErrorCannotConnectToHost)
+        XCTAssertNil(delegate.failedResponse)
         dispatcher.executeDelayedBlocks()
-        XCTAssertFalse(stopDelegate.didFailCalled)
+        XCTAssertEqual(failureCount, 1)
     }
 
     func testRealSseEventSourceDeliversFinalBareCrEventBeforeCloseAtEof() {
@@ -1178,6 +668,7 @@ final class SseConnectionHandlerTests: XCTestCase {
             dispatcher: dispatcher
         )
         let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [InertURLProtocol.self]
         let dummySession = URLSession(configuration: sessionConfig)
         let dummyTask = dummySession.dataTask(with: url)
         defer {

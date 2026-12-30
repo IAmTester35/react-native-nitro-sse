@@ -31,27 +31,30 @@ export default function App() {
     ]);
   }, []);
 
-  const { state, isConnected, start, stop } = useNitroSse({
+  const { state, start, stop } = useNitroSse({
     url: getDevServerUrl(),
     autoStart: false,
     onOpen: () => addLog('open', undefined, 'Connected'),
     onMessage: (e) => addLog('message', e.data),
     onError: (e) => addLog('error', e.data, e.message),
-    onHeartbeat: (e) => addLog('heartbeat', undefined, e.message ?? 'Keep-alive'),
+    onHeartbeat: (e) => addLog('heartbeat', undefined, e.message),
     events: {
+      open: (e) => addLog('custom', e.data, 'Server event: open'),
       notification: (e) => addLog('custom', e.data, 'Custom Event: notification'),
     },
   });
 
+  const isStopped = state === 'idle' || state === 'closed' || state === 'failed';
+
   const handleToggleConnection = useCallback(() => {
-    if (isConnected) {
+    if (!isStopped) {
       stop();
       addLog('system', undefined, 'Disconnected');
     } else {
       addLog('system', undefined, 'Connecting...');
       start();
     }
-  }, [isConnected, start, stop, addLog]);
+  }, [isStopped, start, stop, addLog]);
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -87,7 +90,7 @@ export default function App() {
           <Content
             logs={logs}
             state={state}
-            isConnected={isConnected}
+            isActive={!isStopped}
             onToggleConnection={handleToggleConnection}
             onClearLogs={() => setLogs([])}
           />
@@ -112,6 +115,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#E5E7EB',
     gap: 8,
+    marginTop: 30
   },
   tabButton: {
     flex: 1,

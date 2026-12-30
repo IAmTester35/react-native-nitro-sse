@@ -1,6 +1,6 @@
 {
   "name": "react-native-nitro-sse",
-  "version": "3.3.1",
+  "version": "4.0.0",
   "description": "High-performance Server-Sent Events (SSE) for React Native, powered by Nitro Modules.",
   "main": "./lib/module/index.js",
   "react-native": "./lib/module/index.native.js",
@@ -18,7 +18,15 @@
         "types": "./lib/typescript/src/index.web.d.ts",
         "default": "./lib/module/index.web.js"
       },
+      "node": {
+        "types": "./lib/typescript/src/index.web.d.ts",
+        "default": "./lib/module/index.web.js"
+      },
       "default": "./lib/module/index.js"
+    },
+    "./web": {
+      "types": "./lib/typescript/src/index.web.d.ts",
+      "default": "./lib/module/index.web.js"
     },
     "./package.json": "./package.json"
   },
@@ -47,17 +55,18 @@
   "scripts": {
     "example": "yarn workspace react-native-nitro-sse-example",
     "clean": "del-cli android/build example/android/build example/android/app/build example/ios/build lib",
-    "prepare": "bob build",
+    "prepare": "bob build && node scripts/fix-declarations.mjs",
     "nitrogen": "nitrogen",
     "typecheck": "tsc",
     "test": "jest",
     "test:android": "(cd example/android && ./gradlew :react-native-nitro-sse:testDebugUnitTest)",
-    "test:ios": "(cd example/ios && xcodebuild test -workspace NitroSseExample.xcworkspace -scheme NitroSse-Unit-Tests -sdk iphonesimulator -destination 'platform=iOS Simulator,name=iPhone 16e')",
+    "test:ios": "bash scripts/test-ios.sh",
     "test:native": "yarn test:android && yarn test:ios",
-    "ci": "yarn lint && yarn typecheck && yarn knip && yarn jscpd && yarn test && yarn prepare && (cd example/ios && pod install) && bash scripts/check-native.sh && yarn test:native && yarn turbo run build:android build:ios && node -e \"console.log('Everything \\x1b[1;32msuccessful\\x1b[0m')\"",
+    "ci": "yarn lint && yarn typecheck && yarn knip && yarn jscpd && yarn test && yarn prepare && yarn check:esm && (cd example/ios && pod install) && bash scripts/check-native.sh && yarn test:native && yarn turbo run build:android build:ios && node -e \"console.log('Everything \\x1b[1;32msuccessful\\x1b[0m')\"",
     "server": "node example/script/sse-server.mjs",
     "bench:server": "node example/script/sse-benchmark-server.mjs",
-    "lint": "eslint \"**/*.{js,ts,tsx}\""
+    "lint": "eslint \"**/*.{js,ts,tsx}\"",
+    "check:esm": "node scripts/check-esm-entry.mjs"
   },
   "keywords": [
     "react-native",
@@ -81,9 +90,6 @@
   "homepage": "https://github.com/IAmTester35/react-native-nitro-sse#readme",
   "publishConfig": {
     "registry": "https://registry.npmjs.org/"
-  },
-  "engines": {
-    "node": ">= 22.23.4 < 23.0.0 || >= 24.22.1 < 25.0.0 || >= 26.12.1"
   },
   "devDependencies": {
     "@commitlint/config-conventional": "^19.8.1",
@@ -110,13 +116,21 @@
     "react-native": "0.88.0",
     "react-native-builder-bob": "^0.40.17",
     "react-native-nitro-modules": "0.37.2",
-    "turbo": "^2.5.6",
+    "turbo": "^2.9.14",
     "typescript": "^5.9.2"
   },
   "peerDependencies": {
     "react": "*",
     "react-native": "*",
-    "react-native-nitro-modules": ">= 0.36.1"
+    "react-native-nitro-modules": ">=0.37.2"
+  },
+  "peerDependenciesMeta": {
+    "react-native": {
+      "optional": true
+    },
+    "react-native-nitro-modules": {
+      "optional": true
+    }
   },
   "workspaces": [
     "example"
@@ -136,7 +150,8 @@
       [
         "module",
         {
-          "esm": true
+          "esm": true,
+          "sourceMaps": false
         }
       ],
       [
