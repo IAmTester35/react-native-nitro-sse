@@ -21,12 +21,14 @@ private final class FakeApplication: NSObject {
         original.map { _ = method_setImplementation(method, $0) }
     }
 
+    // periphery:ignore - called through the Objective-C runtime
     @objc(beginBackgroundTaskWithName:expirationHandler:)
-    func beginBackgroundTask(_ name: NSString?, _ handler: AnyObject?) -> Int {
+    func beginBackgroundTask(_: NSString?, _: AnyObject?) -> Int {
         begun += 1
         return begun
     }
 
+    // periphery:ignore - called through the Objective-C runtime
     @objc(endBackgroundTask:)
     func endBackgroundTask(_ identifier: Int) {
         ended.append(identifier)
